@@ -64,6 +64,14 @@ export class FarmerService {
     );
   }
 
+  revokeCitizenId(farmerId: number): Promise<{ revoked: boolean; farmerId: number; fullName: string; quotaCode: string }> {
+    return firstValueFrom(
+      this.http.delete<{ revoked: boolean; farmerId: number; fullName: string; quotaCode: string }>(
+        `${this.base}/farmers/${farmerId}/citizen-id`
+      )
+    );
+  }
+
   registerCitizen(payload: {
     quotaCode: string;
     citizenId: string;

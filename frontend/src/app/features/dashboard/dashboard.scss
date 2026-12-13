@@ -136,7 +136,12 @@ $transition: all 0.25s ease;
         transform: translateY(-1px);
         box-shadow: 0 4px 12px rgba(31, 109, 69, 0.15);
       }
-      &:disabled { cursor: wait; opacity: 0.6; }
+      &.done {
+        background: #ecfdf5;
+        border-color: #86efac;
+        color: #15803d;
+      }
+      &:disabled { cursor: wait; opacity: 0.72; }
     }
   }
 }
@@ -1300,9 +1305,9 @@ $transition: all 0.25s ease;
   small { font-size: 0.8rem; font-weight: 700; color: #64748b; }
   em { font-style: normal; font-size: 0.74rem; color: #64748b; }
 
-  &.primary { border-left-color: #15803d; strong { color: #14532d; } }
-  &.disbursed { border-left-color: #0284c7; strong { color: #0369a1; } }
-  &.awaiting { border-left-color: #d97706; strong { color: #b45309; } }
+  &.primary { border-left-color: #14532d; strong { color: #14532d; } }
+  &.disbursed { border-left-color: #16a34a; strong { color: #15803d; } }
+  &.awaiting { border-left-color: #0284c7; strong { color: #0369a1; } }
   &.roi { border-left-color: #7c3aed; strong { color: #5b21b6; } }
 }
 

@@ -1561,15 +1561,15 @@ $transition: all 0.25s cubic-bezier(0.25, 0.8, 0.25, 1);
   color: #78350f;
 
   &[data-status='APPROVED'] {
-    background: #f0fdf4;
-    border-color: #86efac;
-    color: #166534;
-  }
-
-  &[data-status='PICKED_UP'] {
     background: #f0f9ff;
     border-color: #bae6fd;
     color: #0c4a6e;
+  }
+
+  &[data-status='PICKED_UP'] {
+    background: #f0fdf4;
+    border-color: #86efac;
+    color: #166534;
   }
 
   &[data-status='REJECTED'] {
@@ -1601,8 +1601,8 @@ $transition: all 0.25s cubic-bezier(0.25, 0.8, 0.25, 1);
     background: #d97706;
     color: #ffffff;
 
-    &[data-status='APPROVED'] { background: #15803d; }
-    &[data-status='PICKED_UP'] { background: #0284c7; }
+    &[data-status='APPROVED'] { background: #0284c7; }
+    &[data-status='PICKED_UP'] { background: #16a34a; }
     &[data-status='REJECTED'] { background: #dc2626; }
   }
 

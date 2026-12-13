@@ -22,8 +22,11 @@ export class Harvesting implements OnInit {
   page = signal(1);
   total = signal(0);
   isLoading = signal<boolean>(true);
+  isRefreshing = signal<boolean>(false);
+  refreshDone = signal<boolean>(false);
   error = signal<string | null>(null);
   private fetchRequestToken = 0;
+  private refreshDoneTimer: ReturnType<typeof setTimeout> | null = null;
 
   get totalPages() {
     return Math.max(1, Math.ceil(this.total() / this.pageSize));
@@ -31,6 +34,24 @@ export class Harvesting implements OnInit {
 
   async ngOnInit() {
     await Promise.all([this.fetchSchedule(), this.fetchSummary()]);
+  }
+
+  async refreshAll() {
+    if (this.isRefreshing()) return;
+    this.isRefreshing.set(true);
+    this.refreshDone.set(false);
+    if (this.refreshDoneTimer) clearTimeout(this.refreshDoneTimer);
+    try {
+      await Promise.all([
+        this.fetchSchedule(),
+        this.fetchSummary(),
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]);
+      this.refreshDone.set(true);
+      this.refreshDoneTimer = setTimeout(() => this.refreshDone.set(false), 1800);
+    } finally {
+      this.isRefreshing.set(false);
+    }
   }
 
   async fetchSummary() {

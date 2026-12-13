@@ -2,54 +2,103 @@
   <div class="header-section glass-panel">
     <div class="title-area">
       <div class="icon-box" aria-hidden="true">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>
-          <path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+          stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+          <path d="M16 3.13a4 4 0 0 1 0 7.75" />
         </svg>
       </div>
       <div>
         <h1 class="gradient-text">ข้อมูลเกษตรกรผู้ปลูกอ้อย</h1>
-        <p>ทะเบียนเกษตรกรคู่สัญญา BRR พร้อมจัดการเลขบัตรประชาชนสำหรับเข้าสู่ระบบชาวไร่ (ชื่อผู้ใช้: บัตรประชาชน / รหัสผ่าน: เลขท้าย 5 ตัว)</p>
+        <p>ทะเบียนเกษตรกรคู่สัญญา BRR พร้อมจัดการเลขบัตรประชาชนสำหรับเข้าสู่ระบบชาวไร่ (ชื่อผู้ใช้: บัตรประชาชน /
+          รหัสผ่าน: เลขท้าย 5 ตัว)</p>
       </div>
     </div>
-    <button class="btn-glow" (click)="fetchFarmers()"><span>↻</span> รีเฟรชข้อมูล</button>
+    <button
+      type="button"
+      class="btn-glow"
+      (click)="refreshAll()"
+      [disabled]="isRefreshing() || isLoading()"
+    >
+      <span [class.refresh-spin]="isRefreshing()">{{ refreshDone() ? '✓' : '↻' }}</span>
+      {{ isRefreshing() ? 'กำลังรีเฟรช...' : (refreshDone() ? 'อัปเดตแล้ว' : 'รีเฟรชข้อมูล') }}
+    </button>
   </div>
 
   <section class="summary-grid" *ngIf="!isLoading()">
-    <article class="summary-card glass-panel"><span>เกษตรกรที่พบ</span><strong>{{ total() | number }}</strong><small>รายตามตัวกรอง</small></article>
-    <article class="summary-card glass-panel"><span>แปลงในหน้านี้</span><strong>{{ listedPlots | number }}</strong><small>จาก {{ farmers().length }} เกษตรกร</small></article>
-    <article class="summary-card glass-panel"><span>พื้นที่ในหน้านี้</span><strong>{{ listedArea | number:'1.0-2' }}</strong><small>ไร่</small></article>
+    <article class="summary-card glass-panel"><span>เกษตรกรที่พบ</span><strong>{{ total() | number
+        }}</strong><small>รายตามตัวกรอง</small></article>
+    <article class="summary-card glass-panel"><span>แปลงในหน้านี้</span><strong>{{ listedPlots | number
+        }}</strong><small>จาก {{ farmers().length }} เกษตรกร</small></article>
+    <article class="summary-card glass-panel"><span>พื้นที่ในหน้านี้</span><strong>{{ listedArea | number:'1.0-2'
+        }}</strong><small>ไร่</small></article>
   </section>
 
   <section class="filters glass-panel">
     <label>ค้นหาชื่อ / รหัสโควตา / เลขบัตรประชาชน / รหัสแปลง
-      <input [(ngModel)]="search" (keyup.enter)="fetchFarmers(true)" placeholder="เช่น 1310100123452, 0000029174 หรือ ชื่อเกษตรกร">
+      <input [(ngModel)]="search" (keyup.enter)="fetchFarmers(true)"
+        placeholder="เช่น 1310100123452, 0000029174 หรือ ชื่อเกษตรกร">
     </label>
     <label>โซน
-      <select [(ngModel)]="selectedZone" (change)="onFilterCascade('zone')"><option value="">ทุกโซน</option><option *ngFor="let zone of zones()" [value]="zone">{{ zone }}</option></select>
-    </label>
-    <label>อำเภอ
-      <select [(ngModel)]="selectedDistrict" (change)="onFilterCascade('district')"><option value="">ทุกอำเภอ</option><option *ngFor="let d of districts()" [value]="d">{{ d }}</option></select>
-    </label>
-    <label>ตำบล
-      <select [(ngModel)]="selectedSubdistrict" (change)="fetchFarmers(true)"><option value="">ทุกตำบล</option><option *ngFor="let sd of subdistricts()" [value]="sd">{{ sd }}</option></select>
-    </label>
-    <label>ชนิดอ้อย
-      <select [(ngModel)]="selectedCaneType" (change)="fetchFarmers(true)"><option value="">ทุกชนิดอ้อย</option><option *ngFor="let caneType of caneTypes()" [value]="caneType">{{ caneType }}</option></select>
-    </label>
-    <label>สถานะบัตรประชาชน (เข้าระบบ)
-      <select [(ngModel)]="selectedCitizenStatus" (change)="fetchFarmers(true)">
-        <option value="">ทั้งหมด</option>
-        <option value="registered">ลงทะเบียนบัตรประชาชนแล้ว</option>
-        <option value="unregistered">ยังไม่ลงทะเบียนบัตรประชาชน</option>
+      <select [(ngModel)]="selectedZone" (change)="onFilterCascade('zone')">
+        <option value="">ทุกโซน</option>
+        <option *ngFor="let zone of zones()" [value]="zone">{{ zone }}</option>
       </select>
     </label>
-    <div class="filter-actions"><button class="btn-glow" (click)="fetchFarmers(true)">ค้นหา</button><button class="btn-outline" (click)="resetFilters()">ล้าง</button></div>
+    <label>อำเภอ
+      <select [(ngModel)]="selectedDistrict" (change)="onFilterCascade('district')">
+        <option value="">ทุกอำเภอ</option>
+        <option *ngFor="let d of districts()" [value]="d">{{ d }}</option>
+      </select>
+    </label>
+    <label>ตำบล
+      <select [(ngModel)]="selectedSubdistrict" (change)="fetchFarmers(true)">
+        <option value="">ทุกตำบล</option>
+        <option *ngFor="let sd of subdistricts()" [value]="sd">{{ sd }}</option>
+      </select>
+    </label>
+    <label>ชนิดอ้อย
+      <select [(ngModel)]="selectedCaneType" (change)="fetchFarmers(true)">
+        <option value="">ทุกชนิดอ้อย</option>
+        <option *ngFor="let caneType of caneTypes()" [value]="caneType">{{ caneType }}</option>
+      </select>
+    </label>
+    <div class="filter-actions"><button class="btn-glow" (click)="fetchFarmers(true)">ค้นหา</button><button
+        class="btn-outline" (click)="resetFilters()">ล้าง</button></div>
   </section>
 
   <section class="content-section glass-panel">
-    <div *ngIf="isLoading()" class="loading-state"><div class="spinner"></div><p>กำลังดึงข้อมูลเกษตรกรและแปลงอ้อย...</p></div>
-    <div *ngIf="error() && !isLoading()" class="error-state"><p>{{ error() }}</p><button class="btn-outline" (click)="fetchFarmers()">ลองอีกครั้ง</button></div>
+    <!-- Citizen ID Registration Status Tabs -->
+    <div class="citizen-tab-bar">
+      <div class="citizen-tabs">
+        <button type="button" class="ctab ctab-all" [class.active]="selectedCitizenStatus === ''"
+          (click)="setCitizenTab('')">
+          เกษตรกรทั้งหมด
+        </button>
+        <button type="button" class="ctab ctab-reg" [class.active]="selectedCitizenStatus === 'registered'"
+          (click)="setCitizenTab('registered')">
+          ลงทะเบียนบัตรฯ แล้ว
+        </button>
+        <button type="button" class="ctab ctab-unreg" [class.active]="selectedCitizenStatus === 'unregistered'"
+          (click)="setCitizenTab('unregistered')">
+          ยังไม่ลงทะเบียนบัตรฯ
+        </button>
+      </div>
+      <div class="citizen-legend">
+        <span class="cleg"><i class="dot green"></i> เปิดบัญชีชาวไร่แล้ว</span>
+        <span class="cleg"><i class="dot amber"></i> รอลงทะเบียนบัตรฯ</span>
+      </div>
+    </div>
+
+    <div *ngIf="isLoading()" class="loading-state">
+      <div class="spinner"></div>
+      <p>กำลังดึงข้อมูลเกษตรกรและแปลงอ้อย...</p>
+    </div>
+    <div *ngIf="error() && !isLoading()" class="error-state">
+      <p>{{ error() }}</p><button class="btn-outline" (click)="fetchFarmers()">ลองอีกครั้ง</button>
+    </div>
 
     <div class="table-responsive" *ngIf="!isLoading() && !error() && farmers().length">
       <table class="modern-table">
@@ -67,7 +116,8 @@
           </tr>
         </thead>
         <tbody>
-          <tr *ngFor="let farmer of farmers()" class="table-row">
+          <tr *ngFor="let farmer of farmers()" class="table-row" [class.is-registered]="!!farmer.CitizenID"
+            [class.is-unregistered]="!farmer.CitizenID">
             <td>
               <strong class="fw-bold">{{ farmer.FullName }}</strong>
               <span class="sub-text">โควตา {{ farmer.QuotaCode }} · Route {{ farmer.RouteNo || '-' }}</span>
@@ -75,22 +125,31 @@
             <td>
               <div class="citizen-cell" *ngIf="farmer.CitizenID; else noCitizen">
                 <span class="citizen-number">{{ formatCitizenId(farmer.CitizenID) }}</span>
-                <span class="citizen-login-pill">เข้าระบบได้ (รหัสท้าย 5 ตัว)</span>
+                <span class="citizen-login-pill">ลงทะเบียนแล้ว · รหัสท้าย 5 ตัว</span>
               </div>
               <ng-template #noCitizen>
                 <span class="citizen-missing">ยังไม่ลงทะเบียนบัตรฯ</span>
               </ng-template>
             </td>
-            <td><span class="badge badge-zone">{{ farmer.ZoneCode || '-' }}</span><span class="sub-text">ส่วน {{ farmer.SectionCode || '-' }}</span></td>
+            <td><span class="badge badge-zone">{{ farmer.ZoneCode || '-' }}</span><span class="sub-text">ส่วน {{
+                farmer.SectionCode || '-' }}</span></td>
             <td><span class="cane-tag">{{ farmer.CaneTypes || 'ไม่ระบุ' }}</span></td>
             <td>{{ farmer.Varieties || 'ไม่ระบุ' }}</td>
             <td><strong>{{ farmer.PlotCount | number }}</strong> แปลง</td>
-            <td><strong class="highlight-area">{{ farmer.TotalAreaRai | number:'1.0-2' }}</strong><span class="sub-text">ไร่</span></td>
+            <td><strong class="highlight-area">{{ farmer.TotalAreaRai | number:'1.0-2' }}</strong><span
+                class="sub-text">ไร่</span></td>
             <td>{{ farmer.ActualTons ? (farmer.ActualTons | number:'1.0-1') + ' ตัน' : 'ยังไม่เก็บเกี่ยว' }}</td>
             <td>
               <div class="row-actions">
-                <button class="citizen-button" (click)="openCitizenModal(farmer)" [title]="farmer.CitizenID ? 'แก้ไขเลขบัตรประชาชน' : 'ลงทะเบียนเลขบัตรประชาชนเพื่อเปิดสิทธิ์เข้าระบบ'">
-                  {{ farmer.CitizenID ? 'แก้ไขบัตรฯ' : 'ลงทะเบียนบัตรฯ' }}
+                <button class="citizen-button" [class.has-reg]="!!farmer.CitizenID"
+                  [class.needs-reg]="!farmer.CitizenID" (click)="openCitizenModal(farmer)"
+                  [title]="farmer.CitizenID ? 'แก้ไขเลขบัตรประชาชน' : 'ลงทะเบียนเลขบัตรประชาชนเพื่อเปิดสิทธิ์เข้าระบบ'">
+                  {{ farmer.CitizenID ? 'แก้ไขบัตรฯ' : '+ ลงทะเบียนบัตรฯ' }}
+                </button>
+                <button *ngIf="farmer.CitizenID" class="revoke-button"
+                  [disabled]="revokingFarmerId() === farmer.FarmerID" (click)="revokeFarmerAccess(farmer)"
+                  title="ยกเลิกสิทธิ์เข้าสู่ระบบพอร์ทัลชาวไร่ (กรณีไม่ได้ต่อสัญญา)">
+                  {{ revokingFarmerId() === farmer.FarmerID ? '...' : 'ยกเลิกสิทธิ์' }}
                 </button>
                 <button class="detail-button" (click)="openFarmer(farmer)">รายละเอียด</button>
               </div>
@@ -98,9 +157,19 @@
           </tr>
         </tbody>
       </table>
-      <div class="pagination"><span>แสดง {{ ((page() - 1) * pageSize) + 1 }}–{{ ((page() - 1) * pageSize) + farmers().length }} จาก {{ total() | number }} ราย</span><div><button (click)="changePage(page() - 1)" [disabled]="page() === 1">ก่อนหน้า</button><strong>หน้า {{ page() }} / {{ totalPages }}</strong><button (click)="changePage(page() + 1)" [disabled]="page() === totalPages">ถัดไป</button></div></div>
+      <div class="pagination">
+        <span class="page-summary">แสดง <strong>{{ ((page() - 1) * pageSize) + 1 }}–{{ ((page() - 1) * pageSize) +
+            farmers().length }}</strong> จากทั้งหมด <strong>{{ total() | number }}</strong> รายการ</span>
+        <div class="page-controls">
+          <button (click)="changePage(page() - 1)" [disabled]="page() === 1">← ก่อนหน้า</button>
+          <strong>หน้า {{ page() }} / {{ totalPages }}</strong>
+          <button (click)="changePage(page() + 1)" [disabled]="page() === totalPages">ถัดไป →</button>
+        </div>
+      </div>
     </div>
-    <div *ngIf="!isLoading() && !error() && !farmers().length" class="empty-state"><p>ไม่พบข้อมูลตามตัวกรองที่เลือก</p></div>
+    <div *ngIf="!isLoading() && !error() && !farmers().length" class="empty-state">
+      <p>ไม่พบข้อมูลตามตัวกรองที่เลือก</p>
+    </div>
   </section>
 
   <!-- Citizen ID Registration Modal -->
@@ -118,29 +187,20 @@
         <div class="modal-body">
           <label class="modal-field">
             <span>เลขประจำตัวประชาชน 13 หลัก *</span>
-            <input
-              type="text"
-              inputmode="numeric"
-              maxlength="17"
-              [(ngModel)]="citizenIdInput"
-              placeholder="กรอกเลข 13 หลัก เช่น 1310100123452"
-              (keyup.enter)="saveCitizenId()"
-            >
+            <input type="text" inputmode="numeric" maxlength="17" [(ngModel)]="citizenIdInput"
+              placeholder="กรอกเลข 13 หลัก เช่น 1310100123452" (keyup.enter)="saveCitizenId()">
             <small class="field-hint">
               กรอกแล้ว {{ cleanCitizenDigits.length }} / 13 หลัก
-              <span *ngIf="cleanCitizenDigits.length === 13 && isThaiChecksumValid" class="checksum-ok"> · ถูกต้องตามหลักกรมการปกครอง</span>
-              <span *ngIf="cleanCitizenDigits.length === 13 && !isThaiChecksumValid" class="checksum-warn"> · ครบ 13 หลัก (ใช้ทดสอบได้)</span>
+              <span *ngIf="cleanCitizenDigits.length === 13 && isThaiChecksumValid" class="checksum-ok"> ·
+                ถูกต้องตามหลักกรมการปกครอง</span>
+              <span *ngIf="cleanCitizenDigits.length === 13 && !isThaiChecksumValid" class="checksum-warn"> · ครบ 13
+                หลัก (ใช้ทดสอบได้)</span>
             </small>
           </label>
 
           <label class="modal-field">
             <span>เบอร์โทรศัพท์เกษตรกร (ไม่บังคับ)</span>
-            <input
-              type="tel"
-              maxlength="20"
-              [(ngModel)]="phoneInput"
-              placeholder="เช่น 081-234-5678"
-            >
+            <input type="tel" maxlength="20" [(ngModel)]="phoneInput" placeholder="เช่น 081-234-5678">
           </label>
 
           <div class="credential-preview">
@@ -158,11 +218,19 @@
           <div class="modal-error" *ngIf="citizenError()">{{ citizenError() }}</div>
         </div>
 
-        <div class="modal-footer">
-          <button class="btn-outline" (click)="closeCitizenModal()" [disabled]="isSavingCitizen()">ยกเลิก</button>
-          <button class="btn-glow" (click)="saveCitizenId()" [disabled]="isSavingCitizen() || cleanCitizenDigits.length !== 13">
-            {{ isSavingCitizen() ? 'กำลังบันทึก...' : 'บันทึกและเปิดบัญชีชาวไร่' }}
+        <div class="modal-footer" [class.has-revoke]="!!f.CitizenID">
+          <button *ngIf="f.CitizenID" type="button" class="btn-revoke-modal"
+            [disabled]="revokingFarmerId() === f.FarmerID || isSavingCitizen()" (click)="revokeFarmerAccess(f)">
+            {{ revokingFarmerId() === f.FarmerID ? 'กำลังยกเลิก...' : 'ยกเลิกสิทธิ์' }}
           </button>
+          <div class="modal-footer-right">
+            <button type="button" class="btn-modal-cancel" (click)="closeCitizenModal()"
+              [disabled]="isSavingCitizen()">ปิด</button>
+            <button type="button" class="btn-modal-save" (click)="saveCitizenId()"
+              [disabled]="isSavingCitizen() || cleanCitizenDigits.length !== 13">
+              {{ isSavingCitizen() ? 'กำลังบันทึก...' : (f.CitizenID ? 'บันทึกการแก้ไข' : 'บันทึกและเปิดบัญชี') }}
+            </button>
+          </div>
         </div>
       </ng-container>
 
@@ -171,10 +239,12 @@
           <h4>ลงทะเบียนบัตรประชาชนและเปิดสิทธิ์เรียบร้อยแล้ว</h4>
           <p>เกษตรกรสามารถนำข้อมูลด้านล่างเข้าสู่ระบบที่หน้า Login ได้ทันที:</p>
           <div class="credential-preview done">
-            <div class="preview-row"><span>ชื่อเกษตรกร:</span><strong>{{ res.fullName }} (โควตา {{ res.quotaCode }})</strong></div>
+            <div class="preview-row"><span>ชื่อเกษตรกร:</span><strong>{{ res.fullName }} (โควตา {{ res.quotaCode
+                }})</strong></div>
             <div class="preview-row"><span>เลขบัตรประชาชน:</span><strong>{{ res.formattedCitizenId }}</strong></div>
             <div class="preview-row"><span>ชื่อผู้ใช้ (Username):</span><strong>{{ res.username }}</strong></div>
-            <div class="preview-row"><span>รหัสผ่าน (เลขท้าย 5 ตัว):</span><strong class="pw-highlight">{{ res.defaultPasswordLast5 }}</strong></div>
+            <div class="preview-row"><span>รหัสผ่าน (เลขท้าย 5 ตัว):</span><strong class="pw-highlight">{{
+                res.defaultPasswordLast5 }}</strong></div>
           </div>
         </div>
         <div class="modal-footer">
@@ -184,19 +254,108 @@
     </div>
   </div>
 
-  <section class="detail-panel glass-panel" *ngIf="isDetailLoading() || selectedFarmer()">
-    <div class="detail-heading"><div><h2>รายละเอียดผู้ปลูกอ้อย</h2><p *ngIf="selectedFarmer()">{{ selectedFarmer()!.farmer.FullName }} · โควตา {{ selectedFarmer()!.farmer.QuotaCode }} <span *ngIf="selectedFarmer()!.farmer.CitizenID">· บัตรประชาชน {{ formatCitizenId(selectedFarmer()!.farmer.CitizenID) }}</span></p></div><button class="btn-outline" (click)="closeDetail()">ปิด</button></div>
-    <div *ngIf="isDetailLoading()" class="loading-state compact"><div class="spinner"></div><p>กำลังโหลดรายละเอียดแปลง...</p></div>
-    <div *ngIf="selectedFarmer() as detail" class="plot-details">
-      <div class="detail-stats"><span>โซน {{ detail.farmer.ZoneCode || '-' }}</span><span>ส่วน {{ detail.farmer.SectionCode || '-' }}</span><span>พื้นที่รวม {{ detail.farmer.TotalAreaRai | number:'1.0-2' }} ไร่</span><span>{{ detail.plots.length }} แปลง</span></div>
-      <div class="plot-card" *ngFor="let plot of detail.plots" [routerLink]="['/plots', plot.PlotID]" style="cursor: pointer;" title="ดูรายละเอียดแปลง">
-        <strong>{{ plot.PlotCode }}</strong>
-        <span class="badge" [ngClass]="{'badge-danger': plot.PlotStatus === 'แปลงเสียหาย' || plot.PlotStatus === 'ได้รับผลกระทบ', 'badge-ok': plot.PlotStatus === 'แปลงปกติ'}">{{ plot.PlotStatus || 'ไม่ระบุสถานะ' }}</span>
-        <span>{{ plot.CaneTypeName || 'ไม่ระบุชนิดอ้อย' }} · พันธุ์ {{ plot.VarietyName || '-' }}</span>
-        <span>พื้นที่ {{ plot.AreaRai | number:'1.0-2' }} ไร่ · เป้าหมาย {{ plot.TargetTons | number:'1.0-1' }} ตัน</span>
-        <span>{{ plot.Subdistrict || '-' }}, {{ plot.District || '-' }}, {{ plot.Province || '-' }}</span>
-        <span>ปลูก {{ plot.PlantingDate | date:'mediumDate' }} · อ้อยอายุ {{ plot.CaneAgeDays || '-' }} วัน</span>
+  <!-- Farmer Detail & Plots Modal -->
+  <div class="modal-backdrop" *ngIf="isDetailLoading() || selectedFarmer()" (click)="closeDetail()">
+    <div class="detail-modal" (click)="$event.stopPropagation()">
+      <div class="detail-modal-head">
+        <div class="dm-head-copy">
+          <span class="dm-eyebrow">ข้อมูลเกษตรกรคู่สัญญา BRR</span>
+          <h2 *ngIf="selectedFarmer() as detail; else loadingHead">{{ detail.farmer.FullName }}</h2>
+          <ng-template #loadingHead><h2>กำลังโหลดข้อมูลเกษตรกร...</h2></ng-template>
+          <div class="dm-sub-row" *ngIf="selectedFarmer() as detail">
+            <span>โควตา <strong>{{ detail.farmer.QuotaCode }}</strong></span>
+            <span *ngIf="detail.farmer.CitizenID">· บัตรประชาชน <strong>{{ formatCitizenId(detail.farmer.CitizenID) }}</strong></span>
+            <span *ngIf="!detail.farmer.CitizenID">· ยังไม่ลงทะเบียนบัตรฯ</span>
+          </div>
+        </div>
+        <button type="button" class="dm-close-btn" (click)="closeDetail()" aria-label="ปิด">✕</button>
+      </div>
+
+      <div class="detail-modal-body">
+        <div *ngIf="isDetailLoading()" class="loading-state compact">
+          <div class="spinner"></div>
+          <p>กำลังโหลดรายละเอียดแปลงอ้อย...</p>
+        </div>
+
+        <ng-container *ngIf="!isDetailLoading() && selectedFarmer() as detail">
+          <div class="dm-kpi-strip">
+            <div class="dm-kpi">
+              <span>โซนส่งเสริม</span>
+              <strong>{{ detail.farmer.ZoneCode || '-' }}</strong>
+            </div>
+            <div class="dm-kpi">
+              <span>ส่วน</span>
+              <strong>{{ detail.farmer.SectionCode || '-' }}</strong>
+            </div>
+            <div class="dm-kpi accent">
+              <span>พื้นที่ปลูกรวม</span>
+              <strong>{{ detail.farmer.TotalAreaRai | number:'1.0-2' }} <small>ไร่</small></strong>
+            </div>
+            <div class="dm-kpi">
+              <span>จำนวนแปลงทั้งหมด</span>
+              <strong>{{ detail.plots.length | number }} <small>แปลง</small></strong>
+            </div>
+          </div>
+
+          <div class="dm-section-head">
+            <h3>รายการแปลงอ้อยในความดูแล ({{ detail.plots.length }} แปลง)</h3>
+            <span>คลิกที่การ์ดแปลงเพื่อเปิดดูผลตรวจดินและแผนที่</span>
+          </div>
+
+          <div class="plot-details">
+            <article
+              class="farmer-plot-card"
+              *ngFor="let plot of detail.plots"
+              [routerLink]="['/plots', plot.PlotID]"
+              (click)="closeDetail()"
+              title="คลิกดูรายละเอียดแปลง"
+            >
+              <div class="fpc-head">
+                <div class="fpc-title">
+                  <strong>{{ plot.PlotCode }}</strong>
+                  <span class="fpc-loc">ต.{{ plot.Subdistrict || '-' }} อ.{{ plot.District || '-' }} จ.{{ plot.Province || 'บุรีรัมย์' }}</span>
+                </div>
+                <span
+                  class="fpc-status"
+                  [ngClass]="{
+                    'is-danger': plot.PlotStatus === 'แปลงเสียหาย' || plot.PlotStatus === 'ได้รับผลกระทบ',
+                    'is-ok': plot.PlotStatus === 'แปลงปกติ'
+                  }"
+                >
+                  {{ plot.PlotStatus || 'ไม่ระบุสถานะ' }}
+                </span>
+              </div>
+
+              <div class="fpc-metrics">
+                <div class="fpc-m">
+                  <span>พื้นที่แปลง</span>
+                  <strong>{{ plot.AreaRai | number:'1.0-2' }} ไร่</strong>
+                </div>
+                <div class="fpc-m">
+                  <span>เป้าหมายผลผลิต</span>
+                  <strong>{{ plot.TargetTons ? (plot.TargetTons | number:'1.0-1') + ' ตัน' : '-' }}</strong>
+                </div>
+                <div class="fpc-m">
+                  <span>ชนิด / พันธุ์อ้อย</span>
+                  <strong>{{ plot.CaneTypeName || '-' }} · {{ plot.VarietyName || '-' }}</strong>
+                </div>
+                <div class="fpc-m">
+                  <span>วันปลูก / อายุ</span>
+                  <strong>{{ plot.PlantingDate ? (plot.PlantingDate | date:'dd/MM/yyyy') : '-' }} ({{ plot.CaneAgeDays ?? '-' }} วัน)</strong>
+                </div>
+              </div>
+
+              <div class="fpc-foot">
+                <span>ดูรายละเอียด & ผลตรวจดิน →</span>
+              </div>
+            </article>
+          </div>
+        </ng-container>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-modal-cancel" (click)="closeDetail()">ปิดหน้าต่าง</button>
       </div>
     </div>
-  </section>
+  </div>
 </div>

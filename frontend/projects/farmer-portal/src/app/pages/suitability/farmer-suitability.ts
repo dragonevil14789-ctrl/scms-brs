@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { FarmerAuthService } from '../../core/farmer-auth.service';
 import { FarmerApiService } from '../../core/farmer-api.service';
+import { ConfirmDialogService } from '../../core/confirm-dialog.service';
 import { toFriendlySoilAdvice } from '../../core/farmer-soil-guide';
 import { printSoilAssessmentReport } from '../../core/soil-report-printer';
 
@@ -41,6 +42,7 @@ export class FarmerSuitability implements OnInit {
   private auth = inject(FarmerAuthService);
   private api = inject(FarmerApiService);
   private route = inject(ActivatedRoute);
+  private confirmDialog = inject(ConfirmDialogService);
 
   currentStep = signal<number>(1);
 
@@ -316,7 +318,15 @@ export class FarmerSuitability implements OnInit {
   async cancelRequisition(req: any) {
     const id = Number(req?.RequisitionID);
     if (!Number.isInteger(id)) return;
-    if (!window.confirm('ต้องการยกเลิกและลบคำขอเบิกปุ๋ยรายการนี้ใช่หรือไม่?')) return;
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'ยืนยันยกเลิกคำขอเบิกปุ๋ย',
+      message: 'ต้องการยกเลิกและลบคำขอเบิกปุ๋ยรายการนี้ใช่หรือไม่?',
+      detail: 'คุณสามารถกดส่งคำขอเบิกปุ๋ยใหม่ได้ทุกเมื่อหลังยกเลิก',
+      confirmText: 'ยืนยันยกเลิกคำขอ',
+      cancelText: 'กลับไป',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
 
     this.cancellingReqId.set(id);
     try {
@@ -324,7 +334,7 @@ export class FarmerSuitability implements OnInit {
       this.myRequisitions.update((list) => list.filter((r) => Number(r.RequisitionID) !== id));
       this.showReqToast('ยกเลิกคำขอเบิกปุ๋ยเรียบร้อยแล้ว');
     } catch (err: any) {
-      window.alert(err?.error?.error || 'ไม่สามารถยกเลิกคำขอได้');
+      await this.confirmDialog.alert(err?.error?.error || 'ไม่สามารถยกเลิกคำขอได้', 'เกิดข้อผิดพลาด');
     } finally {
       this.cancellingReqId.set(null);
     }
@@ -681,9 +691,14 @@ export class FarmerSuitability implements OnInit {
     const ids = [...this.selectedHistoryIds()];
     if (!ids.length) return;
 
-    const confirmed = window.confirm(
-      `ต้องการลบประวัติการประเมินที่เลือกจำนวน ${ids.length} รายการ ใช่หรือไม่?`
-    );
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'ยืนยันลบประวัติการประเมินดิน',
+      message: `ต้องการลบประวัติการประเมินที่เลือกจำนวน ${ids.length} รายการ ใช่หรือไม่?`,
+      detail: 'รายการที่ลบแล้วไม่สามารถกู้คืนได้',
+      confirmText: `ยืนยันลบ ${ids.length} รายการ`,
+      cancelText: 'ยกเลิก',
+      tone: 'danger',
+    });
     if (!confirmed) return;
 
     this.isBulkDeleting.set(true);
@@ -706,7 +721,7 @@ export class FarmerSuitability implements OnInit {
 
       const failedCount = ids.length - deletedIds.size;
       if (failedCount > 0) {
-        window.alert(`ลบสำเร็จ ${deletedIds.size} รายการ (ไม่สามารถลบได้ ${failedCount} รายการ)`);
+        await this.confirmDialog.alert(`ลบสำเร็จ ${deletedIds.size} รายการ (ไม่สามารถลบได้ ${failedCount} รายการ)`);
       }
     } finally {
       this.isBulkDeleting.set(false);
@@ -716,7 +731,14 @@ export class FarmerSuitability implements OnInit {
   async deleteHistoryItem(h: any) {
     const id = Number(h.AssessmentID);
     if (!Number.isInteger(id)) return;
-    const confirmed = window.confirm(`ต้องการลบประวัติการประเมินของแปลง ${h.PlotCode} ใช่หรือไม่?`);
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'ยืนยันลบประวัติการประเมินดิน',
+      message: `ต้องการลบประวัติการประเมินของ\nแปลง ${h.PlotCode} ใช่หรือไม่?`,
+      detail: 'รายการที่ลบแล้วไม่สามารถกู้คืนได้',
+      confirmText: 'ยืนยันการลบ',
+      cancelText: 'ยกเลิก',
+      tone: 'danger',
+    });
     if (!confirmed) return;
 
     this.deletingId.set(id);
@@ -726,7 +748,7 @@ export class FarmerSuitability implements OnInit {
       this.selectedHistoryIds.update((ids) => ids.filter((x) => x !== id));
       this.loadMyPlots();
     } catch (err: any) {
-      window.alert(err?.error?.error || 'ไม่สามารถลบประวัติการประเมินได้ กรุณาลองใหม่อีกครั้ง');
+      await this.confirmDialog.alert(err?.error?.error || 'ไม่สามารถลบประวัติการประเมินได้ กรุณาลองใหม่อีกครั้ง', 'เกิดข้อผิดพลาด');
     } finally {
       this.deletingId.set(null);
     }

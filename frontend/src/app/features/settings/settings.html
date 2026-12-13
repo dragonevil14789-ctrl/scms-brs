@@ -23,7 +23,8 @@
       style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
       <div>
         <h2>จัดการผู้ใช้งานระบบและการรับแจ้งเตือนรายโซน</h2>
-        <p>เลือกโซนที่รับผิดชอบและเปิด-ปิดการรับอีเมลแจ้งเตือนคำขอเบิกปุ๋ยแยกเป็นรายบุคคล (คำขอจากโซนใดจะแจ้งเตือนไปยังแอดมินที่ดูแลโซนนั้น)</p>
+        <p>เลือกโซนที่รับผิดชอบและเปิด-ปิดการรับอีเมลแจ้งเตือนคำขอเบิกปุ๋ยแยกเป็นรายบุคคล
+          (คำขอจากโซนใดจะแจ้งเตือนไปยังแอดมินที่ดูแลโซนนั้น)</p>
       </div>
       <button type="button" class="btn-primary-solid" (click)="openCreateModal()">
         + เพิ่มผู้ดูแลระบบ
@@ -48,7 +49,8 @@
           <tr *ngFor="let u of users()" [class.is-self]="isSelfUser(u)">
             <td>
               <strong>{{ u.Username }}</strong>
-              <div style="margin-top: 3px;"><span class="role-badge" [attr.data-role]="u.RoleCode">{{ u.RoleName }}</span></div>
+              <div style="margin-top: 3px;"><span class="role-badge" [attr.data-role]="u.RoleCode">{{ u.RoleName
+                  }}</span></div>
             </td>
             <td>
               <div>{{ u.FullName }}</div>
@@ -62,12 +64,8 @@
             <td>
               <div class="email-toggle-cell">
                 <label class="switch" title="เปิด/ปิดการรับอีเมลแจ้งเตือนคำขอเบิกปุ๋ย">
-                  <input
-                    type="checkbox"
-                    [checked]="u.ReceiveEmailAlerts !== false"
-                    [disabled]="togglingEmailId() === u.UserID"
-                    (change)="toggleReceiveEmailQuick(u)"
-                  >
+                  <input type="checkbox" [checked]="u.ReceiveEmailAlerts !== false"
+                    [disabled]="togglingEmailId() === u.UserID" (change)="toggleReceiveEmailQuick(u)">
                   <span class="slider"></span>
                 </label>
                 <div class="email-mode-note">
@@ -85,13 +83,9 @@
               <button class="edit-button" (click)="openEdit(u)" title="แก้ไขข้อมูล โซน และการรับอีเมล">
                 แก้ไข
               </button>
-              <button
-                class="edit-button"
-                style="color: #dc2626; border-color: #fecaca;"
-                [disabled]="isSelfUser(u) || deletingUserId() === u.UserID"
-                (click)="deleteUser(u)"
-                [title]="isSelfUser(u) ? 'ไม่สามารถลบบัญชีที่กำลังล็อกอินอยู่ได้' : 'ลบบัญชีผู้ใช้งานนี้'"
-              >
+              <button class="edit-button" style="color: #dc2626; border-color: #fecaca;"
+                [disabled]="isSelfUser(u) || deletingUserId() === u.UserID" (click)="deleteUser(u)"
+                [title]="isSelfUser(u) ? 'ไม่สามารถลบบัญชีที่กำลังล็อกอินอยู่ได้' : 'ลบบัญชีผู้ใช้งานนี้'">
                 {{ deletingUserId() === u.UserID ? 'กำลังลบ...' : 'ลบ' }}
               </button>
             </td>
@@ -105,12 +99,15 @@
     <ng-template #loadingUsers>
       <p class="empty-note">กำลังโหลดรายชื่อผู้ใช้งาน...</p>
     </ng-template>
-    <p class="user-mgmt-note">หมายเหตุ: หากกำหนดโซนให้แอดมิน (เช่น โซน 10) เมื่อชาวไร่ในโซน 10 ส่งคำขอเบิกปุ๋ย ระบบจะแจ้งเตือนผ่านกระดิ่งและอีเมลไปหาเฉพาะแอดมินที่ดูแลโซน 10 หรือแอดมินที่ตั้งค่าเป็น "ทุกโซน" — บัญชีชาวไร่จัดเก็บแยกในฐานข้อมูลทะเบียนเกษตรกร</p>
+    <p class="user-mgmt-note">หมายเหตุ: หากกำหนดโซนให้แอดมิน (เช่น โซน 10) เมื่อชาวไร่ในโซน 10 ส่งคำขอเบิกปุ๋ย
+      ระบบจะแจ้งเตือนผ่านกระดิ่งและอีเมลไปหาเฉพาะแอดมินที่ดูแลโซน 10 หรือแอดมินที่ตั้งค่าเป็น "ทุกโซน" —
+      บัญชีชาวไร่จัดเก็บแยกในฐานข้อมูลทะเบียนเกษตรกร</p>
   </div>
 
   <!-- Edit-user modal -->
   <div class="modal-backdrop" *ngIf="editingUser() as u" (click)="closeEdit()">
-    <div class="modal-panel" style="max-width: 500px; max-height: 90vh; overflow-y: auto;" (click)="$event.stopPropagation()">
+    <div class="modal-panel" style="max-width: 500px; max-height: 90vh; overflow-y: auto;"
+      (click)="$event.stopPropagation()">
       <ng-container *ngIf="!confirmStep()">
         <div class="modal-header">
           <h3>แก้ไขผู้ดูแลระบบ ({{ u.Username }})</h3>
@@ -141,16 +138,12 @@
         <div class="form-group">
           <label>โซนที่รับผิดชอบ (รับกระดิ่งและอีเมลเฉพาะโซนที่เลือก)</label>
           <div class="zone-picker">
-            <button type="button" class="zone-chip-btn" [class.active]="draftSelectedZones.length === 0" (click)="clearZones('draft')">
+            <button type="button" class="zone-chip-btn" [class.active]="draftSelectedZones.length === 0"
+              (click)="clearZones('draft')">
               ทุกโซน (ทั้งหมด)
             </button>
-            <button
-              type="button"
-              class="zone-chip-btn"
-              *ngFor="let z of availableZones()"
-              [class.active]="draftSelectedZones.includes(z)"
-              (click)="toggleZone('draft', z)"
-            >
+            <button type="button" class="zone-chip-btn" *ngFor="let z of availableZones()"
+              [class.active]="draftSelectedZones.includes(z)" (click)="toggleZone('draft', z)">
               โซน {{ z }}
             </button>
           </div>
@@ -164,7 +157,8 @@
               <span class="slider"></span>
             </label>
             <span class="status-text" [class.active]="draftReceiveEmail">
-              {{ draftReceiveEmail ? 'เปิดรับอีเมลแจ้งเตือนคำขอเบิกปุ๋ย' : 'ปิดรับอีเมลแจ้งเตือน (รับเฉพาะกระดิ่งหน้าเว็บ)' }}
+              {{ draftReceiveEmail ? 'เปิดรับอีเมลแจ้งเตือนคำขอเบิกปุ๋ย' : 'ปิดรับอีเมลแจ้งเตือน
+              (รับเฉพาะกระดิ่งหน้าเว็บ)' }}
             </span>
           </div>
           <div class="modal-toggle-row" *ngIf="draftReceiveEmail">
@@ -185,7 +179,8 @@
               <input type="checkbox" [checked]="draftIsActive()" (change)="draftIsActive.set(!draftIsActive())">
               <span class="slider"></span>
             </label>
-            <span [class.active]="draftIsActive()" class="status-text">{{ draftIsActive() ? 'ใช้งานได้' : 'ปิดใช้งาน' }}</span>
+            <span [class.active]="draftIsActive()" class="status-text">{{ draftIsActive() ? 'ใช้งานได้' : 'ปิดใช้งาน'
+              }}</span>
           </div>
         </div>
 
@@ -201,14 +196,18 @@
         </div>
         <p class="modal-subject">ยืนยันบันทึกการแก้ไขบัญชี <strong>{{ u.Username }}</strong> ใช่หรือไม่?</p>
         <ul class="confirm-list">
-          <li *ngIf="draftFullName.trim() !== (u.FullName || '')">ชื่อ-นามสกุล: <strong>{{ draftFullName.trim() }}</strong></li>
+          <li *ngIf="draftFullName.trim() !== (u.FullName || '')">ชื่อ-นามสกุล: <strong>{{ draftFullName.trim()
+              }}</strong></li>
           <li *ngIf="draftEmail.trim() !== (u.Email || '')">อีเมล: <strong>{{ draftEmail.trim() || '-' }}</strong></li>
-          <li>โซนที่รับผิดชอบ: <strong>{{ draftSelectedZones.length ? 'โซน ' + draftSelectedZones.join(', ') : 'ทุกโซน' }}</strong></li>
-          <li>รับแจ้งเตือนอีเมล: <strong>{{ draftReceiveEmail ? (draftUrgentOnly ? 'เปิด (เฉพาะเร่งด่วน)' : 'เปิด (ทุกคำขอ)') : 'ปิดรับเมล' }}</strong></li>
+          <li>โซนที่รับผิดชอบ: <strong>{{ draftSelectedZones.length ? 'โซน ' + draftSelectedZones.join(', ') : 'ทุกโซน'
+              }}</strong></li>
+          <li>รับแจ้งเตือนอีเมล: <strong>{{ draftReceiveEmail ? (draftUrgentOnly ? 'เปิด (เฉพาะเร่งด่วน)' : 'เปิด
+              (ทุกคำขอ)') : 'ปิดรับเมล' }}</strong></li>
           <li *ngIf="draftPassword.length > 0">รหัสผ่าน: <strong>เปลี่ยนรหัสผ่านใหม่</strong></li>
         </ul>
         <div class="modal-actions">
-          <button class="btn-outline-clean" [disabled]="savingUserId() === u.UserID" (click)="confirmStep.set(false)">ย้อนกลับ</button>
+          <button class="btn-outline-clean" [disabled]="savingUserId() === u.UserID"
+            (click)="confirmStep.set(false)">ย้อนกลับ</button>
           <button class="btn-primary-solid" [disabled]="savingUserId() === u.UserID" (click)="confirmSave()">
             {{ savingUserId() === u.UserID ? 'กำลังบันทึก...' : 'ยืนยัน' }}
           </button>
@@ -219,7 +218,8 @@
 
   <!-- Create internal admin modal -->
   <div class="modal-backdrop" *ngIf="showCreateModal()" (click)="closeCreateModal()">
-    <div class="modal-panel" style="max-width: 500px; max-height: 90vh; overflow-y: auto;" (click)="$event.stopPropagation()">
+    <div class="modal-panel" style="max-width: 500px; max-height: 90vh; overflow-y: auto;"
+      (click)="$event.stopPropagation()">
       <div class="modal-header">
         <h3>เพิ่มผู้ดูแลระบบ (Admin)</h3>
         <button class="modal-close" (click)="closeCreateModal()">✕</button>
@@ -247,29 +247,25 @@
 
         <div class="form-group">
           <label>อีเมลสำหรับรับแจ้งเตือน</label>
-          <input type="email" name="scms_new_admin_email" autocomplete="off" [(ngModel)]="newEmail"
-            class="form-control" placeholder="เช่น zone10@buriramsugar.com">
+          <input type="email" name="scms_new_admin_email" autocomplete="off" [(ngModel)]="newEmail" class="form-control"
+            placeholder="เช่น zone10@buriramsugar.com">
         </div>
 
         <div class="form-group">
           <label>เบอร์โทรศัพท์ (ไม่บังคับ)</label>
-          <input type="tel" name="scms_new_admin_phone" autocomplete="off" [(ngModel)]="newPhone"
-            class="form-control" placeholder="เช่น 081-234-5678">
+          <input type="tel" name="scms_new_admin_phone" autocomplete="off" [(ngModel)]="newPhone" class="form-control"
+            placeholder="เช่น 081-234-5678">
         </div>
 
         <div class="form-group">
           <label>โซนที่รับผิดชอบ</label>
           <div class="zone-picker">
-            <button type="button" class="zone-chip-btn" [class.active]="newSelectedZones.length === 0" (click)="clearZones('new')">
+            <button type="button" class="zone-chip-btn" [class.active]="newSelectedZones.length === 0"
+              (click)="clearZones('new')">
               ทุกโซน (ทั้งหมด)
             </button>
-            <button
-              type="button"
-              class="zone-chip-btn"
-              *ngFor="let z of availableZones()"
-              [class.active]="newSelectedZones.includes(z)"
-              (click)="toggleZone('new', z)"
-            >
+            <button type="button" class="zone-chip-btn" *ngFor="let z of availableZones()"
+              [class.active]="newSelectedZones.includes(z)" (click)="toggleZone('new', z)">
               โซน {{ z }}
             </button>
           </div>
@@ -300,7 +296,8 @@
         <div class="user-mgmt-message error" *ngIf="createError()">{{ createError() }}</div>
 
         <div class="modal-actions">
-          <button type="button" class="btn-outline-clean" (click)="closeCreateModal()" [disabled]="creatingUser()">ยกเลิก</button>
+          <button type="button" class="btn-outline-clean" (click)="closeCreateModal()"
+            [disabled]="creatingUser()">ยกเลิก</button>
           <button type="submit" class="btn-primary-solid"
             [disabled]="creatingUser() || !newUsername.trim() || !newFullName.trim() || newPassword.length < 4">
             {{ creatingUser() ? 'กำลังบันทึก...' : 'สร้างบัญชีผู้ใช้งาน' }}

@@ -56,7 +56,10 @@ export class Reports implements OnInit {
   });
 
   isLoading = signal(true);
+  isRefreshing = signal(false);
+  refreshDone = signal(false);
   error = signal<string | null>(null);
+  private refreshDoneTimer: ReturnType<typeof setTimeout> | null = null;
 
   ngOnInit() {
     this.fetchReportsData();
@@ -73,7 +76,7 @@ export class Reports implements OnInit {
         this.reportService.financialsByZone(),
       ]);
       this.assessments.set(soil);
-      this.filteredAssessments.set(soil);
+      this.filterData();
       this.calculateStats(soil);
       this.farmerReport.set(farmers);
       this.zoneYield.set(zones);
@@ -83,6 +86,23 @@ export class Reports implements OnInit {
       this.error.set('ไม่สามารถโหลดรายงานได้');
     } finally {
       this.isLoading.set(false);
+    }
+  }
+
+  async refreshAll() {
+    if (this.isRefreshing()) return;
+    this.isRefreshing.set(true);
+    this.refreshDone.set(false);
+    if (this.refreshDoneTimer) clearTimeout(this.refreshDoneTimer);
+    try {
+      await Promise.all([
+        this.fetchReportsData(),
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]);
+      this.refreshDone.set(true);
+      this.refreshDoneTimer = setTimeout(() => this.refreshDone.set(false), 1800);
+    } finally {
+      this.isRefreshing.set(false);
     }
   }
 

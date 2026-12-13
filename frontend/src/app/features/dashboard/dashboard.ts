@@ -52,7 +52,11 @@ export class Dashboard implements OnInit {
   filterOptions = signal<DashboardFilters | null>(null);
 
   isLoading = signal(true);
+  isRefreshing = signal(false);
+  refreshDone = signal(false);
+  refreshedAt = signal<string | null>(null);
   error = signal<string | null>(null);
+  private refreshDoneTimer: ReturnType<typeof setTimeout> | null = null;
   private fetchRequestToken = 0;
   private filterOptionsRequestToken = 0;
   private problemsRequestToken = 0;
@@ -381,6 +385,34 @@ export class Dashboard implements OnInit {
     this.fetchDashboardData();
     this.fetchProblemsAndTrend();
     this.fetchRequisitionBudget();
+  }
+
+  async refreshAll() {
+    if (this.isRefreshing()) return;
+    this.isRefreshing.set(true);
+    this.refreshDone.set(false);
+    if (this.refreshDoneTimer) clearTimeout(this.refreshDoneTimer);
+    try {
+      await Promise.all([
+        this.fetchFilterOptions(),
+        this.fetchDashboardData(),
+        this.fetchProblemsAndTrend(),
+        this.fetchRequisitionBudget(),
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]);
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString('th-TH', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      });
+      this.refreshedAt.set(`${timeStr} น.`);
+      this.refreshDone.set(true);
+      this.refreshDoneTimer = setTimeout(() => this.refreshDone.set(false), 1800);
+    } finally {
+      this.isRefreshing.set(false);
+    }
   }
 
   clearFilters() {

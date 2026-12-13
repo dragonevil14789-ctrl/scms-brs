@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink, ActivatedRoute } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
 import { FarmerService } from '../../services/api/farmer.service';
+import { ConfirmDialogService } from '../../core/services/confirm-dialog.service';
 import { CitizenRegistrationResponse, FarmerListItem, FarmerOverview } from '../../models/api.models';
 
 @Component({
@@ -16,8 +17,9 @@ import { CitizenRegistrationResponse, FarmerListItem, FarmerOverview } from '../
 export class Farmers implements OnInit {
   private farmerService = inject(FarmerService);
   private route = inject(ActivatedRoute);
+  private confirmDialog = inject(ConfirmDialogService);
 
-  readonly pageSize = 25;
+  readonly pageSize = 15;
   farmers = signal<FarmerListItem[]>([]);
   zones = signal<string[]>([]);
   districts = signal<string[]>([]);
@@ -26,7 +28,10 @@ export class Farmers implements OnInit {
   total = signal(0);
   page = signal(1);
   isLoading = signal(true);
+  isRefreshing = signal(false);
+  refreshDone = signal(false);
   error = signal<string | null>(null);
+  private refreshDoneTimer: ReturnType<typeof setTimeout> | null = null;
   selectedFarmer = signal<FarmerOverview | null>(null);
   isDetailLoading = signal(false);
 
@@ -44,6 +49,7 @@ export class Farmers implements OnInit {
   citizenIdInput = '';
   phoneInput = '';
   isSavingCitizen = signal(false);
+  revokingFarmerId = signal<number | null>(null);
   citizenError = signal<string | null>(null);
   citizenSuccess = signal<CitizenRegistrationResponse | null>(null);
 
@@ -59,6 +65,24 @@ export class Farmers implements OnInit {
       if (subdistrict) this.selectedSubdistrict = subdistrict;
     });
     await Promise.all([this.fetchFilters(), this.fetchFarmers()]);
+  }
+
+  async refreshAll() {
+    if (this.isRefreshing()) return;
+    this.isRefreshing.set(true);
+    this.refreshDone.set(false);
+    if (this.refreshDoneTimer) clearTimeout(this.refreshDoneTimer);
+    try {
+      await Promise.all([
+        this.fetchFilters(),
+        this.fetchFarmers(false),
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]);
+      this.refreshDone.set(true);
+      this.refreshDoneTimer = setTimeout(() => this.refreshDone.set(false), 1800);
+    } finally {
+      this.isRefreshing.set(false);
+    }
   }
 
   get totalPages() {
@@ -95,6 +119,11 @@ export class Farmers implements OnInit {
     const d = id.replace(/\D/g, '');
     if (d.length !== 13) return id;
     return `${d.slice(0, 1)}-${d.slice(1, 5)}-${d.slice(5, 10)}-${d.slice(10, 12)}-${d.slice(12)}`;
+  }
+
+  setCitizenTab(status: '' | 'registered' | 'unregistered') {
+    this.selectedCitizenStatus = status;
+    this.fetchFarmers(true);
   }
 
   async fetchFilters() {
@@ -181,6 +210,32 @@ export class Farmers implements OnInit {
     this.citizenModalFarmer.set(null);
     this.citizenError.set(null);
     this.citizenSuccess.set(null);
+  }
+
+  async revokeFarmerAccess(farmer: FarmerListItem) {
+    if (!farmer.CitizenID) return;
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'ยืนยันยกเลิกสิทธิ์ชาวไร่อ้อย',
+      message: `ต้องการยกเลิกสิทธิ์เข้าสู่ระบบของ\n${farmer.FullName} (โควตา ${farmer.QuotaCode})`,
+      detail: 'บัญชีจะถูกปิดการใช้งานชั่วคราว แต่ข้อมูลแปลงและประวัติผลผลิตยังคงเก็บไว้ครบถ้วน สามารถลงทะเบียนเปิดสิทธิ์ใหม่ได้ภายหลัง',
+      confirmText: 'ยืนยันยกเลิกสิทธิ์',
+      cancelText: 'ยกเลิก',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    this.revokingFarmerId.set(farmer.FarmerID);
+    try {
+      await this.farmerService.revokeCitizenId(farmer.FarmerID);
+      if (this.citizenModalFarmer()?.FarmerID === farmer.FarmerID) {
+        this.closeCitizenModal();
+      }
+      await this.fetchFarmers();
+    } catch (err: any) {
+      await this.confirmDialog.alert(err?.error?.error || 'ไม่สามารถยกเลิกสิทธิ์ชาวไร่ได้ กรุณาลองใหม่อีกครั้ง', 'เกิดข้อผิดพลาด');
+    } finally {
+      this.revokingFarmerId.set(null);
+    }
   }
 
   async saveCitizenId() {

@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter } from 'rxjs/operators';
 import { FarmerAuthService } from './core/farmer-auth.service';
+import { ConfirmDialogService } from './core/confirm-dialog.service';
 
 @Component({
   selector: 'fp-root',
@@ -14,6 +15,7 @@ import { FarmerAuthService } from './core/farmer-auth.service';
 export class App implements OnInit {
   private router = inject(Router);
   auth = inject(FarmerAuthService);
+  confirmDialog = inject(ConfirmDialogService);
 
   isLoginPage = signal(false);
 

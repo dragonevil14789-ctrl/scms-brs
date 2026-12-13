@@ -146,9 +146,9 @@
     padding: 3px 9px;
     border-radius: 999px;
 
-    &.pending { background: rgba(251, 191, 36, 0.25); color: #fef08a; border: 1px solid rgba(254, 240, 138, 0.4); }
-    &.approved { background: rgba(74, 222, 128, 0.24); color: #dcfce7; border: 1px solid rgba(134, 239, 172, 0.45); }
-    &.picked { background: rgba(56, 189, 248, 0.24); color: #e0f2fe; border: 1px solid rgba(125, 211, 252, 0.45); }
+    &.pending { background: rgba(250, 204, 21, 0.28); color: #fef08a; border: 1px solid rgba(254, 240, 138, 0.45); }
+    &.approved { background: rgba(56, 189, 248, 0.28); color: #e0f2fe; border: 1px solid rgba(125, 211, 252, 0.5); }
+    &.picked { background: rgba(74, 222, 128, 0.28); color: #dcfce7; border: 1px solid rgba(134, 239, 172, 0.5); }
     &.neutral { background: rgba(255, 255, 255, 0.14); color: #e2e8f0; }
   }
 }

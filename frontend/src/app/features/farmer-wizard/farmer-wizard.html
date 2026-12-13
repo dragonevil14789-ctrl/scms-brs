@@ -12,44 +12,22 @@
         <p>รับคำขอเบิกปุ๋ย/วัสดุปรับปรุงดินจากเกษตรกรแยกตามโซนส่งเสริม พร้อมดูผลตรวจดินและอนุมัติได้ทันที</p>
       </div>
     </div>
-
-    <div class="mode-switcher">
-      <button
-        type="button"
-        class="tab-btn"
-        [class.active]="activeTab() === 'requests'"
-        (click)="activeTab.set('requests'); loadRequisitions()"
-      >
-        คำขอเบิกปุ๋ยจากชาวไร่
-        <span class="tab-badge urgent" *ngIf="reqSummary().pendingCount > 0">{{ reqSummary().pendingCount }} รออนุมัติ</span>
-        <span class="tab-badge" *ngIf="reqSummary().pendingCount === 0">{{ reqSummary().total }}</span>
-      </button>
-      <button
-        type="button"
-        class="tab-btn"
-        [class.active]="activeTab() === 'monitoring'"
-        (click)="activeTab.set('monitoring'); loadStaffFeed()"
-      >
-        ผลประเมินดินทั้งหมด
-        <span class="tab-badge">{{ feedSummary().totalAssessments }}</span>
-      </button>
-    </div>
   </div>
 
   <!-- ══ TAB 0: Fertilizer / Material Requisition Requests (Grouped by Zone) ══ -->
   <div class="monitor-section" *ngIf="activeTab() === 'requests'">
     <div class="monitor-kpi-grid">
-      <div class="mkpi-card warn" (click)="setReqStatus('PENDING')">
+      <div class="mkpi-card warn" [class.active-kpi]="reqStatus() === 'PENDING'" (click)="setReqStatus('PENDING')">
         <span class="mkpi-label">รอพิจารณาอนุมัติ</span>
         <strong class="mkpi-val">{{ reqSummary().pendingCount | number }}</strong>
         <span class="mkpi-sub">เร่งด่วน {{ reqSummary().urgentPendingCount | number }} รายการ</span>
       </div>
-      <div class="mkpi-card good" [class.active-kpi]="reqStatus() === 'APPROVED'" (click)="setReqStatus('APPROVED')">
+      <div class="mkpi-card approved" [class.active-kpi]="reqStatus() === 'APPROVED'" (click)="setReqStatus('APPROVED')">
         <span class="mkpi-label">อนุมัติแล้ว (รอรับของ)</span>
         <strong class="mkpi-val">{{ reqSummary().approvedCount | number }}</strong>
         <span class="mkpi-sub">งบรอจ่าย {{ reqSummary().totalAwaitingPickupAmount | number:'1.0-0' }} บาท</span>
       </div>
-      <div class="mkpi-card picked" [class.active-kpi]="reqStatus() === 'PICKED_UP'" (click)="setReqStatus('PICKED_UP')">
+      <div class="mkpi-card good" [class.active-kpi]="reqStatus() === 'PICKED_UP'" (click)="setReqStatus('PICKED_UP')">
         <span class="mkpi-label">เข้ารับเรียบร้อย</span>
         <strong class="mkpi-val">{{ reqSummary().pickedUpCount | number }}</strong>
         <span class="mkpi-sub">ยอดจ่ายออกจริง {{ reqSummary().totalPickedUpAmount | number:'1.0-0' }} บาท</span>
@@ -74,18 +52,18 @@
       </div>
 
       <div class="toolbar-filters">
-        <div class="level-pills">
-          <button type="button" [class.active]="reqStatus() === ''" (click)="setReqStatus('')">ทั้งหมด ({{ reqSummary().total }})</button>
-          <button type="button" [class.active]="reqStatus() === 'PENDING'" (click)="setReqStatus('PENDING')">รออนุมัติ ({{ reqSummary().pendingCount }})</button>
-          <button type="button" [class.active]="reqStatus() === 'APPROVED'" (click)="setReqStatus('APPROVED')">อนุมัติแล้ว ({{ reqSummary().approvedCount }})</button>
-          <button type="button" [class.active]="reqStatus() === 'PICKED_UP'" (click)="setReqStatus('PICKED_UP')">เข้ารับเรียบร้อย ({{ reqSummary().pickedUpCount }})</button>
-          <button type="button" [class.active]="reqStatus() === 'REJECTED'" (click)="setReqStatus('REJECTED')">ไม่อนุมัติ ({{ reqSummary().rejectedCount }})</button>
+        <div class="level-pills status-pills">
+          <button type="button" class="st-all" [class.active]="reqStatus() === ''" (click)="setReqStatus('')">ทั้งหมด</button>
+          <button type="button" class="st-pending" [class.active]="reqStatus() === 'PENDING'" (click)="setReqStatus('PENDING')">รออนุมัติ</button>
+          <button type="button" class="st-approved" [class.active]="reqStatus() === 'APPROVED'" (click)="setReqStatus('APPROVED')">อนุมัติแล้ว</button>
+          <button type="button" class="st-picked" [class.active]="reqStatus() === 'PICKED_UP'" (click)="setReqStatus('PICKED_UP')">เข้ารับเรียบร้อย</button>
+          <button type="button" class="st-rejected" [class.active]="reqStatus() === 'REJECTED'" (click)="setReqStatus('REJECTED')">ไม่อนุมัติ</button>
         </div>
 
         <select
           class="zone-select"
           [ngModel]="reqZone()"
-          (ngModelChange)="reqZone.set($event); loadRequisitions()"
+          (ngModelChange)="reqZone.set($event); reqPage.set(1); loadRequisitions()"
         >
           <option value="">ทุกโซน</option>
           <option *ngFor="let z of reqZones()" [value]="z">โซน {{ z }}</option>
@@ -110,8 +88,15 @@
           เฉพาะโซนของฉัน ({{ myAssignedZones() }})
         </button>
 
-        <button type="button" class="btn-refresh-feed" (click)="loadRequisitions()" [disabled]="isLoadingReqs()">
-          รีเฟรช
+        <button
+          type="button"
+          class="btn-refresh-feed"
+          [class.done]="reqRefreshDone()"
+          (click)="refreshRequisitions()"
+          [disabled]="isLoadingReqs() || isRefreshingReqs()"
+        >
+          <span [class.refresh-spin]="isRefreshingReqs()">{{ reqRefreshDone() ? '✓' : '↻' }}</span>
+          {{ isRefreshingReqs() ? 'กำลังรีเฟรช...' : (reqRefreshDone() ? 'อัปเดตแล้ว' : 'รีเฟรช') }}
         </button>
       </div>
     </div>
@@ -126,218 +111,270 @@
           <span class="zg-meta">ทั้งหมด {{ grp.items.length }} คำขอ · รออนุมัติ {{ grp.pendingCount }} รายการ</span>
         </div>
 
-        <div class="feed-list">
+        <div class="feed-list compact-req-list">
           <article
             class="feed-card req-card"
             *ngFor="let r of grp.items"
             [class.is-urgent]="r.IsUrgent && r.Status === 'PENDING'"
+            [class.is-compact]="!isReqExpanded(r)"
           >
-            <div class="feed-top">
-              <div class="feed-identity">
+            <!-- Compact Header Row (always visible) -->
+            <div class="req-compact-row">
+              <div class="req-compact-main">
                 <div class="feed-farmer-row">
                   <span class="urgent-pill" *ngIf="r.IsUrgent">เร่งด่วน</span>
                   <strong>{{ r.FarmerName }}</strong>
                   <span class="quota-chip">โควตา {{ r.QuotaCode }}</span>
                   <span class="zone-chip" *ngIf="r.ZoneCode">โซน {{ r.ZoneCode }}</span>
+                  <span class="compact-plot-meta">แปลง {{ r.PlotCode }} · {{ r.AreaRai | number:'1.0-2' }} ไร่</span>
                 </div>
-                <div class="feed-plot-row">
-                  <span>แปลง <strong>{{ r.PlotCode }}</strong></span>
-                  <span>·</span>
+                <div class="compact-items-line" *ngIf="!isReqExpanded(r)">
+                  <span class="compact-items-text">{{ compactItemsPreview(r) }}</span>
+                </div>
+                <div class="feed-plot-row" *ngIf="isReqExpanded(r)">
                   <span>ต.{{ r.Subdistrict || '-' }} อ.{{ r.District || '-' }}</span>
-                  <span>·</span>
-                  <span>{{ r.AreaRai | number:'1.0-2' }} ไร่</span>
                   <ng-container *ngIf="r.SuitabilityLevel">
                     <span>·</span>
                     <span>ผลดิน <strong>{{ r.SuitabilityLevel }}</strong> ({{ r.TotalScore | number:'1.0-1' }}/100)</span>
                   </ng-container>
+                  <span>·</span>
+                  <span>{{ formatThaiDateTime(r.CreatedAt) }}</span>
                 </div>
               </div>
 
-              <div class="feed-grade-box">
+              <div class="req-compact-right">
+                <div class="compact-amount" *ngIf="getRequisitionDisplayTotal(r) > 0">
+                  <strong>{{ getRequisitionDisplayTotal(r) | number:'1.0-0' }}</strong>
+                  <span>บาท</span>
+                </div>
                 <span class="req-status-pill" [attr.data-status]="r.Status">
                   {{
                     r.Status === 'PENDING'
-                      ? 'รอพิจารณาอนุมัติ'
+                      ? 'รออนุมัติ'
                       : (r.Status === 'APPROVED'
-                        ? 'อนุมัติแล้ว (รอรับของ)'
+                        ? 'อนุมัติแล้ว'
                         : (r.Status === 'PICKED_UP' ? 'เข้ารับเรียบร้อย' : 'ไม่อนุมัติ'))
                   }}
                 </span>
-                <small class="feed-time">{{ formatThaiDateTime(r.CreatedAt) }}</small>
-              </div>
-            </div>
-
-            <!-- Requested Fertilizer / Material Table with Per-Item Pricing -->
-            <div class="req-items-wrap">
-              <table class="req-items-table">
-                <thead>
-                  <tr>
-                    <th style="width: 44px;">#</th>
-                    <th>รายการปุ๋ย / วัสดุที่ขอเบิก</th>
-                    <th style="width: 140px;">จำนวน</th>
-                    <th>หมายเหตุ</th>
-                    <th style="width: 170px; text-align: right;">ยอดเงิน (บาท)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr *ngFor="let it of r.Items; let idx = index">
-                    <td style="text-align: center;">{{ idx + 1 }}</td>
-                    <td><strong>{{ it.name }}</strong></td>
-                    <td>{{ it.qty }} {{ it.unit }}</td>
-                    <td>{{ it.note || '-' }}</td>
-                    <td class="price-cell">
-                      <ng-container *ngIf="isEditingPrice(r); else readonlyPrice">
-                        <div class="price-input-wrap">
-                          <input
-                            type="number"
-                            min="0"
-                            step="10"
-                            class="price-input"
-                            [ngModel]="getDraftItemPrice(r.RequisitionID, idx)"
-                            (ngModelChange)="setDraftItemPrice(r.RequisitionID, idx, $event)"
-                            placeholder="ระบุบาท"
-                          />
-                          <span class="price-unit">บ.</span>
-                        </div>
-                      </ng-container>
-                      <ng-template #readonlyPrice>
-                        <strong class="price-val" *ngIf="it.amount != null && it.amount > 0">
-                          {{ it.amount | number:'1.0-0' }} บาท
-                        </strong>
-                        <span class="price-empty" *ngIf="it.amount == null || it.amount <= 0">ยังไม่ระบุ</span>
-                      </ng-template>
-                    </td>
-                  </tr>
-                </tbody>
-                <tfoot>
-                  <tr class="req-total-row">
-                    <td colspan="3">
-                      <ng-container *ngIf="getRoiInsight(r) as roi">
-                        <span class="roi-pill" [attr.data-tone]="roi.tone">{{ roi.label }}</span>
-                      </ng-container>
-                      <span class="expected-rev-hint" *ngIf="r.ExpectedRevenue">
-                        รายได้อ้อยคาดการณ์ ~{{ r.ExpectedRevenue | number:'1.0-0' }} บาท ({{ r.ExpectedTons | number:'1.0-1' }} ตัน)
-                      </span>
-                    </td>
-                    <td style="text-align: right; font-weight: 700; color: #334155;">รวมยอดเงินทั้งหมด</td>
-                    <td class="total-amount-cell">
-                      <strong>{{ getRequisitionDisplayTotal(r) | number:'1.0-0' }} บาท</strong>
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-
-            <!-- Inline Save Pricing Bar when editing an already approved/picked-up request -->
-            <div class="pricing-edit-bar" *ngIf="editingPriceReqId() === r.RequisitionID && r.Status !== 'PENDING'">
-              <span>ระบุราคาปุ๋ย/วัสดุแต่ละรายการแล้วกดบันทึก ยอดรวมจะอัปเดตไปที่หน้าชาวไร่และแดชบอร์ดทันที</span>
-              <div class="peb-actions">
-                <button type="button" class="btn-peb-cancel" (click)="cancelEditPricing()">ยกเลิก</button>
                 <button
                   type="button"
-                  class="btn-peb-save"
-                  [disabled]="savingPriceReqId() === r.RequisitionID"
-                  (click)="savePricingOnly(r)"
-                >
-                  {{ savingPriceReqId() === r.RequisitionID ? 'กำลังบันทึก...' : 'บันทึกยอดเงิน (' + (getRequisitionDisplayTotal(r) | number:'1.0-0') + ' บาท)' }}
-                </button>
-              </div>
-            </div>
-
-            <div class="req-note-row" *ngIf="r.FarmerNote">
-              <strong>หมายเหตุจากเกษตรกร:</strong> {{ r.FarmerNote }}
-            </div>
-
-            <!-- Pending Review Box -->
-            <div class="req-review-bar" *ngIf="r.Status === 'PENDING'">
-              <input
-                type="text"
-                class="review-note-input"
-                [(ngModel)]="reviewNotes[r.RequisitionID]"
-                placeholder="ใส่หมายเหตุตอบกลับเกษตรกร (เช่น อนุมัติแล้ว มารับได้ที่โกดังโซน หรือเหตุผลที่ไม่อนุมัติ)..."
-              />
-              <div class="review-btn-group">
-                <button
-                  type="button"
-                  class="btn-approve"
-                  [disabled]="reviewingReqId() === r.RequisitionID"
-                  (click)="reviewRequisition(r, 'APPROVED')"
-                >
-                  อนุมัติเบิกปุ๋ย
-                </button>
-                <button
-                  type="button"
-                  class="btn-reject"
-                  [disabled]="reviewingReqId() === r.RequisitionID"
-                  (click)="reviewRequisition(r, 'REJECTED')"
-                >
-                  ไม่อนุมัติ
-                </button>
-              </div>
-            </div>
-
-            <!-- Reviewed / Pickup Result Box -->
-            <div class="req-reviewed-box" *ngIf="r.Status !== 'PENDING'" [attr.data-status]="r.Status">
-              <div class="reviewed-info">
-                <div>
-                  <strong>{{ r.Status === 'REJECTED' ? 'ไม่อนุมัติโดย:' : 'อนุมัติโดย:' }}</strong>
-                  {{ r.ReviewedByName || 'ผู้ดูแลระบบ' }} ({{ formatThaiDateTime(r.ReviewedAt) }})
-                </div>
-                <div *ngIf="r.AdminNote"><strong>หมายเหตุเจ้าหน้าที่:</strong> {{ r.AdminNote }}</div>
-                <div class="pickup-log" *ngIf="r.Status === 'PICKED_UP'">
-                  <strong>เข้ารับของเรียบร้อย:</strong>
-                  บันทึกโดย {{ r.PickedUpByName || 'เจ้าหน้าที่' }} ({{ formatThaiDateTime(r.PickedUpAt) }})
-                </div>
-              </div>
-
-              <div class="pickup-action" *ngIf="r.Status === 'APPROVED'">
-                <button
-                  type="button"
-                  class="btn-pickup-confirm"
+                  class="btn-pickup-confirm compact"
+                  *ngIf="r.Status === 'APPROVED' && !isReqExpanded(r)"
                   [disabled]="pickingUpReqId() === r.RequisitionID"
                   (click)="togglePickedUp(r, true)"
                 >
-                  {{ pickingUpReqId() === r.RequisitionID ? 'กำลังบันทึก...' : 'ยืนยันเข้ารับของแล้ว' }}
+                  {{ pickingUpReqId() === r.RequisitionID ? '...' : 'ยืนยันรับของ' }}
                 </button>
-              </div>
-
-              <div class="pickup-action" *ngIf="r.Status === 'PICKED_UP'">
                 <button
                   type="button"
-                  class="btn-pickup-undo"
-                  [disabled]="pickingUpReqId() === r.RequisitionID"
-                  (click)="togglePickedUp(r, false)"
+                  class="btn-expand-toggle"
+                  (click)="toggleReqExpand(r.RequisitionID)"
                 >
-                  ย้อนกลับเป็นรอรับของ
+                  {{ isReqExpanded(r) ? 'ย่อ ▲' : 'รายละเอียด ▼' }}
                 </button>
               </div>
             </div>
 
-            <div class="feed-foot">
-              <span class="feed-source">{{ emailStatusLabel(r) }}</span>
-              <div class="feed-actions">
-                <button
-                  type="button"
-                  class="btn-act print"
-                  *ngIf="(r.Status === 'APPROVED' || r.Status === 'PICKED_UP') && editingPriceReqId() !== r.RequisitionID"
-                  (click)="startEditPricing(r)"
-                >
-                  {{ r.TotalApprovedAmount > 0 ? 'แก้ไขยอดเงิน' : 'ระบุยอดเงิน' }}
-                </button>
-                <a [routerLink]="['/plots', r.PlotID]" class="btn-act link">ดูรายละเอียดแปลง →</a>
-                <button
-                  type="button"
-                  class="btn-act del"
-                  [disabled]="deletingReqId() === r.RequisitionID"
-                  (click)="deleteRequisition(r)"
-                >
-                  ลบ
-                </button>
+            <!-- Expanded Full Detail Body (toggleable for all statuses) -->
+            <ng-container *ngIf="isReqExpanded(r)">
+              <!-- Requested Fertilizer / Material Table with Per-Item Pricing -->
+              <div class="req-items-wrap">
+                <table class="req-items-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 40px;">#</th>
+                      <th>รายการปุ๋ย / วัสดุที่ขอเบิก</th>
+                      <th style="width: 130px;">จำนวน</th>
+                      <th>หมายเหตุ</th>
+                      <th style="width: 165px; text-align: right;">ยอดเงิน (บาท)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr *ngFor="let it of r.Items; let idx = index">
+                      <td style="text-align: center;">{{ idx + 1 }}</td>
+                      <td><strong>{{ it.name }}</strong></td>
+                      <td>{{ it.qty }} {{ it.unit }}</td>
+                      <td>{{ it.note || '-' }}</td>
+                      <td class="price-cell">
+                        <ng-container *ngIf="isEditingPrice(r); else readonlyPrice">
+                          <div class="price-input-wrap">
+                            <input
+                              type="number"
+                              min="0"
+                              step="10"
+                              class="price-input"
+                              [ngModel]="getDraftItemPrice(r.RequisitionID, idx)"
+                              (ngModelChange)="setDraftItemPrice(r.RequisitionID, idx, $event)"
+                              placeholder="ระบุบาท"
+                            />
+                            <span class="price-unit">บ.</span>
+                          </div>
+                        </ng-container>
+                        <ng-template #readonlyPrice>
+                          <strong class="price-val" *ngIf="it.amount != null && it.amount > 0">
+                            {{ it.amount | number:'1.0-0' }} บาท
+                          </strong>
+                          <span class="price-empty" *ngIf="it.amount == null || it.amount <= 0">ยังไม่ระบุ</span>
+                        </ng-template>
+                      </td>
+                    </tr>
+                  </tbody>
+                  <tfoot>
+                    <tr class="req-total-row">
+                      <td colspan="3">
+                        <ng-container *ngIf="getRoiInsight(r) as roi">
+                          <span class="roi-pill" [attr.data-tone]="roi.tone">{{ roi.label }}</span>
+                        </ng-container>
+                        <span class="expected-rev-hint" *ngIf="r.ExpectedRevenue">
+                          รายได้อ้อยคาดการณ์ ~{{ r.ExpectedRevenue | number:'1.0-0' }} บาท ({{ r.ExpectedTons | number:'1.0-1' }} ตัน)
+                        </span>
+                      </td>
+                      <td style="text-align: right; font-weight: 700; color: #334155;">รวมยอดเงินทั้งหมด</td>
+                      <td class="total-amount-cell">
+                        <strong>{{ getRequisitionDisplayTotal(r) | number:'1.0-0' }} บาท</strong>
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
               </div>
-            </div>
+
+              <!-- Inline Save Pricing Bar when editing an already approved/picked-up request -->
+              <div class="pricing-edit-bar" *ngIf="editingPriceReqId() === r.RequisitionID && r.Status !== 'PENDING'">
+                <span>ระบุราคาปุ๋ย/วัสดุแต่ละรายการแล้วกดบันทึก ยอดรวมจะอัปเดตไปที่หน้าชาวไร่และแดชบอร์ดทันที</span>
+                <div class="peb-actions">
+                  <button type="button" class="btn-peb-cancel" (click)="cancelEditPricing()">ยกเลิก</button>
+                  <button
+                    type="button"
+                    class="btn-peb-save"
+                    [disabled]="savingPriceReqId() === r.RequisitionID"
+                    (click)="savePricingOnly(r)"
+                  >
+                    {{ savingPriceReqId() === r.RequisitionID ? 'กำลังบันทึก...' : 'บันทึกยอดเงิน (' + (getRequisitionDisplayTotal(r) | number:'1.0-0') + ' บาท)' }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="req-note-row" *ngIf="r.FarmerNote">
+                <strong>หมายเหตุจากเกษตรกร:</strong> {{ r.FarmerNote }}
+              </div>
+
+              <!-- Pending Review Box -->
+              <div class="req-review-bar" *ngIf="r.Status === 'PENDING'">
+                <input
+                  type="text"
+                  class="review-note-input"
+                  [(ngModel)]="reviewNotes[r.RequisitionID]"
+                  placeholder="ใส่หมายเหตุตอบกลับเกษตรกร (เช่น อนุมัติแล้ว มารับได้ที่โกดังโซน หรือเหตุผลที่ไม่อนุมัติ)..."
+                />
+                <div class="review-btn-group">
+                  <button
+                    type="button"
+                    class="btn-approve"
+                    [disabled]="reviewingReqId() === r.RequisitionID"
+                    (click)="reviewRequisition(r, 'APPROVED')"
+                  >
+                    อนุมัติเบิกปุ๋ย
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-reject"
+                    [disabled]="reviewingReqId() === r.RequisitionID"
+                    (click)="reviewRequisition(r, 'REJECTED')"
+                  >
+                    ไม่อนุมัติ
+                  </button>
+                </div>
+              </div>
+
+              <!-- Reviewed / Pickup Result Box -->
+              <div class="req-reviewed-box" *ngIf="r.Status !== 'PENDING'" [attr.data-status]="r.Status">
+                <div class="reviewed-info">
+                  <div>
+                    <strong>{{ r.Status === 'REJECTED' ? 'ไม่อนุมัติโดย:' : 'อนุมัติโดย:' }}</strong>
+                    {{ r.ReviewedByName || 'ผู้ดูแลระบบ' }} ({{ formatThaiDateTime(r.ReviewedAt) }})
+                  </div>
+                  <div *ngIf="r.AdminNote"><strong>หมายเหตุเจ้าหน้าที่:</strong> {{ r.AdminNote }}</div>
+                  <div class="pickup-log" *ngIf="r.Status === 'PICKED_UP'">
+                    <strong>เข้ารับของเรียบร้อย:</strong>
+                    บันทึกโดย {{ r.PickedUpByName || 'เจ้าหน้าที่' }} ({{ formatThaiDateTime(r.PickedUpAt) }})
+                  </div>
+                </div>
+
+                <div class="pickup-action" *ngIf="r.Status === 'APPROVED' && editingPriceReqId() !== r.RequisitionID">
+                  <button
+                    type="button"
+                    class="btn-pickup-confirm"
+                    [disabled]="pickingUpReqId() === r.RequisitionID"
+                    (click)="togglePickedUp(r, true)"
+                  >
+                    {{ pickingUpReqId() === r.RequisitionID ? 'กำลังบันทึก...' : 'ยืนยันเข้ารับของแล้ว' }}
+                  </button>
+                </div>
+
+                <div class="pickup-action" *ngIf="r.Status === 'PICKED_UP'">
+                  <button
+                    type="button"
+                    class="btn-pickup-undo"
+                    [disabled]="pickingUpReqId() === r.RequisitionID"
+                    (click)="togglePickedUp(r, false)"
+                  >
+                    ย้อนกลับเป็นรอรับของ
+                  </button>
+                </div>
+              </div>
+
+              <div class="feed-foot">
+                <span class="feed-source">{{ emailStatusLabel(r) }}</span>
+                <div class="feed-actions">
+                  <button
+                    type="button"
+                    class="btn-act print"
+                    *ngIf="(r.Status === 'APPROVED' || r.Status === 'PICKED_UP') && editingPriceReqId() !== r.RequisitionID"
+                    (click)="startEditPricing(r)"
+                  >
+                    {{ r.TotalApprovedAmount > 0 ? 'แก้ไขยอดเงิน' : 'ระบุยอดเงิน' }}
+                  </button>
+                  <a [routerLink]="['/plots', r.PlotID]" class="btn-act link">ดูรายละเอียดแปลง →</a>
+                  <button
+                    type="button"
+                    class="btn-act del"
+                    [disabled]="deletingReqId() === r.RequisitionID"
+                    (click)="deleteRequisition(r)"
+                  >
+                    ลบ
+                  </button>
+                </div>
+              </div>
+            </ng-container>
           </article>
         </div>
       </section>
+
+      <!-- Bottom-Right Pagination & Item Counter Footer (10 items per page) -->
+      <div class="req-pagination-bar">
+        <div class="req-page-info">
+          แสดง <strong>{{ reqPageRange().start }}–{{ reqPageRange().end }}</strong> จากทั้งหมด <strong>{{ reqPageRange().total | number }}</strong> รายการ
+        </div>
+        <div class="req-page-controls">
+          <button
+            type="button"
+            class="btn-page-nav"
+            [disabled]="reqPage() <= 1"
+            (click)="goToReqPage(reqPage() - 1)"
+          >
+            ← ก่อนหน้า
+          </button>
+          <span class="page-indicator">หน้า {{ reqPage() }} / {{ reqTotalPages() }}</span>
+          <button
+            type="button"
+            class="btn-page-nav"
+            [disabled]="reqPage() >= reqTotalPages()"
+            (click)="goToReqPage(reqPage() + 1)"
+          >
+            ถัดไป →
+          </button>
+        </div>
+      </div>
     </div>
 
     <ng-template #emptyReqs>
@@ -405,8 +442,14 @@
           <option *ngFor="let z of feedZones()" [value]="z">โซน {{ z }}</option>
         </select>
 
-        <button type="button" class="btn-refresh-feed" (click)="loadStaffFeed()" [disabled]="isLoadingFeed()">
-          รีเฟรช
+        <button
+          type="button"
+          class="btn-refresh-feed"
+          (click)="refreshStaffFeed()"
+          [disabled]="isLoadingFeed() || isRefreshingFeed()"
+        >
+          <span [class.refresh-spin]="isRefreshingFeed()">{{ feedRefreshDone() ? '✓' : '↻' }}</span>
+          {{ isRefreshingFeed() ? 'กำลังรีเฟรช...' : (feedRefreshDone() ? 'อัปเดตแล้ว' : 'รีเฟรช') }}
         </button>
       </div>
     </div>

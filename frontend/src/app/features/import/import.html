@@ -251,7 +251,16 @@
       <div class="h-title">
         <h2>ประวัติการนำเข้าข้อมูลล็อตก่อนหน้า (Recent Batch History)</h2>
       </div>
-      <button class="btn-refresh" (click)="fetchHistory()" title="รีเฟรชประวัติ">รีเฟรช</button>
+      <button
+        type="button"
+        class="btn-refresh"
+        (click)="refreshHistory()"
+        [disabled]="isLoadingHistory() || isRefreshingHistory()"
+        title="รีเฟรชประวัติ"
+      >
+        <span [class.refresh-spin]="isRefreshingHistory()">{{ refreshHistoryDone() ? '✓' : '↻' }}</span>
+        {{ isRefreshingHistory() ? 'กำลังรีเฟรช...' : (refreshHistoryDone() ? 'อัปเดตแล้ว' : 'รีเฟรช') }}
+      </button>
     </div>
 
     <div class="table-responsive">

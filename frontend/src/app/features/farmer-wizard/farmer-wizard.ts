@@ -7,6 +7,7 @@ import { FarmerService } from '../../services/api/farmer.service';
 import { SuitabilityService, StaffSuitabilityItem } from '../../services/api/suitability.service';
 import { SoilService, BuriramSoilSeries } from '../../services/api/soil.service';
 import { RequisitionService, StaffRequisition } from '../../services/api/requisition.service';
+import { ConfirmDialogService } from '../../core/services/confirm-dialog.service';
 import { FarmerQuotaResult, FarmerWizardPlot, RecommendationCalculateResult, SoilTest } from '../../models/api.models';
 import { printSoilAssessmentReport } from '../../core/utils/soil-report-printer';
 
@@ -27,6 +28,7 @@ export class FarmerWizard implements OnInit {
   private soilService = inject(SoilService);
   private requisitionService = inject(RequisitionService);
   private route = inject(ActivatedRoute);
+  private confirmDialog = inject(ConfirmDialogService);
 
   // Page Mode: Requisition Requests (default) & Soil Assessment Monitoring Center
   activeTab = signal<'requests' | 'monitoring'>('requests');
@@ -60,11 +62,38 @@ export class FarmerWizard implements OnInit {
   reviewingReqId = signal<number | null>(null);
   pickingUpReqId = signal<number | null>(null);
   deletingReqId = signal<number | null>(null);
+  isRefreshingReqs = signal<boolean>(false);
+  reqRefreshDone = signal<boolean>(false);
+  isRefreshingFeed = signal<boolean>(false);
+  feedRefreshDone = signal<boolean>(false);
+  private reqRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private feedRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  expandedReqIds = signal<number[]>([]);
+  readonly reqPageSize = 10;
+  reqPage = signal<number>(1);
   private reqSearchTimer: any = null;
+
+  reqTotalPages = computed(() => Math.max(1, Math.ceil(this.reqItems().length / this.reqPageSize)));
+
+  pagedReqItems = computed(() => {
+    const items = this.reqItems();
+    const safePage = Math.min(Math.max(1, this.reqPage()), this.reqTotalPages());
+    const start = (safePage - 1) * this.reqPageSize;
+    return items.slice(start, start + this.reqPageSize);
+  });
+
+  reqPageRange = computed(() => {
+    const total = this.reqItems().length;
+    if (total === 0) return { start: 0, end: 0, total: 0 };
+    const safePage = Math.min(Math.max(1, this.reqPage()), this.reqTotalPages());
+    const start = (safePage - 1) * this.reqPageSize + 1;
+    const end = Math.min(total, safePage * this.reqPageSize);
+    return { start, end, total };
+  });
 
   reqGroupedByZone = computed(() => {
     const groups = new Map<string, StaffRequisition[]>();
-    for (const r of this.reqItems()) {
+    for (const r of this.pagedReqItems()) {
       const z = r.ZoneCode ? `โซน ${r.ZoneCode}` : 'ไม่ระบุโซน';
       if (!groups.has(z)) groups.set(z, []);
       groups.get(z)!.push(r);
@@ -172,7 +201,7 @@ export class FarmerWizard implements OnInit {
       const rows = res.data || [];
       this.reqItems.set(rows);
       for (const r of rows) {
-        if (!this.draftPrices[r.RequisitionID]) {
+        if (this.editingPriceReqId() !== r.RequisitionID) {
           const map: Record<number, number | null> = {};
           (r.Items || []).forEach((it, idx) => {
             map[idx] = it.amount != null ? Number(it.amount) : null;
@@ -191,31 +220,90 @@ export class FarmerWizard implements OnInit {
     }
   }
 
+  async refreshRequisitions() {
+    if (this.isRefreshingReqs()) return;
+    this.isRefreshingReqs.set(true);
+    this.reqRefreshDone.set(false);
+    if (this.reqRefreshTimer) clearTimeout(this.reqRefreshTimer);
+    // Reset active filters so Refresh always brings back the full, up-to-date list
+    this.reqStatus.set('');
+    this.reqZone.set('');
+    this.reqSearch.set('');
+    this.reqUrgentOnly.set(false);
+    this.reqMyZonesOnly.set(false);
+    this.reqPage.set(1);
+    try {
+      window.dispatchEvent(new CustomEvent('scms:refresh-notifications'));
+      await Promise.all([
+        this.loadRequisitions(),
+        new Promise((resolve) => setTimeout(resolve, 420)),
+      ]);
+      this.reqRefreshDone.set(true);
+      this.reqRefreshTimer = setTimeout(() => this.reqRefreshDone.set(false), 1800);
+    } finally {
+      this.isRefreshingReqs.set(false);
+    }
+  }
+
   setReqStatus(st: string) {
     this.reqStatus.set(st);
+    this.reqPage.set(1);
     this.loadRequisitions();
   }
 
   onReqSearchChange(val: string) {
     this.reqSearch.set(val);
+    this.reqPage.set(1);
     if (this.reqSearchTimer) clearTimeout(this.reqSearchTimer);
     this.reqSearchTimer = setTimeout(() => {
       this.loadRequisitions();
     }, 220);
   }
 
+  goToReqPage(next: number) {
+    const clamped = Math.min(Math.max(1, next), this.reqTotalPages());
+    this.reqPage.set(clamped);
+  }
+
+  isReqExpanded(req: StaffRequisition): boolean {
+    return (
+      this.editingPriceReqId() === req.RequisitionID ||
+      this.expandedReqIds().includes(req.RequisitionID)
+    );
+  }
+
+  toggleReqExpand(reqId: number) {
+    this.expandedReqIds.update((list) =>
+      list.includes(reqId) ? list.filter((id) => id !== reqId) : [...list, reqId]
+    );
+  }
+
+  compactItemsPreview(req: StaffRequisition): string {
+    const items = req.Items || [];
+    if (!items.length) return 'ไม่มีรายการ';
+    return items
+      .map((it) => `${it.name} (${it.qty}${it.unit ? ' ' + it.unit : ''})`)
+      .join(' · ');
+  }
+
   async togglePickedUp(req: StaffRequisition, pickedUp: boolean) {
-    const promptMsg = pickedUp
-      ? `ยืนยันว่า ${req.FarmerName} (แปลง ${req.PlotCode}) เข้ารับปุ๋ย/วัสดุเรียบร้อยแล้วใช่หรือไม่?`
-      : `ต้องการย้อนสถานะของ ${req.FarmerName} กลับเป็น "อนุมัติแล้ว (รอรับของ)" ใช่หรือไม่?`;
-    if (!window.confirm(promptMsg)) return;
+    const confirmed = await this.confirmDialog.confirm({
+      title: pickedUp ? 'ยืนยันเข้ารับปุ๋ย/วัสดุ' : 'ย้อนสถานะเป็นรอรับของ',
+      message: pickedUp
+        ? `ยืนยันว่า ${req.FarmerName} (แปลง ${req.PlotCode}) เข้ารับปุ๋ย/วัสดุเรียบร้อยแล้วใช่หรือไม่?`
+        : `ต้องการย้อนสถานะของ ${req.FarmerName} กลับเป็น "อนุมัติแล้ว (รอรับของ)" ใช่หรือไม่?`,
+      confirmText: pickedUp ? 'ยืนยันรับของแล้ว' : 'ยืนยันย้อนสถานะ',
+      cancelText: 'ยกเลิก',
+      tone: pickedUp ? 'confirm' : 'danger',
+    });
+    if (!confirmed) return;
 
     this.pickingUpReqId.set(req.RequisitionID);
     try {
       await this.requisitionService.markPickedUp(req.RequisitionID, pickedUp);
       await this.loadRequisitions();
     } catch (err: any) {
-      window.alert(err?.error?.error || 'ไม่สามารถอัปเดตสถานะการรับของได้');
+      await this.confirmDialog.alert(err?.error?.error || 'ไม่สามารถอัปเดตสถานะการรับของได้', 'เกิดข้อผิดพลาด');
     } finally {
       this.pickingUpReqId.set(null);
     }
@@ -223,11 +311,13 @@ export class FarmerWizard implements OnInit {
 
   toggleReqUrgentOnly() {
     this.reqUrgentOnly.update((v) => !v);
+    this.reqPage.set(1);
     this.loadRequisitions();
   }
 
   toggleReqMyZonesOnly() {
     this.reqMyZonesOnly.update((v) => !v);
+    this.reqPage.set(1);
     this.loadRequisitions();
   }
 
@@ -311,7 +401,7 @@ export class FarmerWizard implements OnInit {
       delete this.draftPrices[req.RequisitionID];
       await this.loadRequisitions();
     } catch (err: any) {
-      window.alert(err?.error?.error || 'ไม่สามารถบันทึกยอดเงินได้');
+      await this.confirmDialog.alert(err?.error?.error || 'ไม่สามารถบันทึกยอดเงินได้', 'เกิดข้อผิดพลาด');
     } finally {
       this.savingPriceReqId.set(null);
     }
@@ -324,10 +414,14 @@ export class FarmerWizard implements OnInit {
     const amountText = decision === 'APPROVED'
       ? (total > 0 ? ` ยอดรวม ${total.toLocaleString('th-TH')} บาท` : ' (ยังไม่ได้ระบุยอดเงิน — 0 บาท)')
       : '';
-    const label = decision === 'APPROVED' ? `อนุมัติคำขอเบิกปุ๋ย${amountText}` : 'ไม่อนุมัติคำขอเบิกปุ๋ย';
-    if (!window.confirm(`ยืนยัน${label} ของ ${req.FarmerName} (แปลง ${req.PlotCode}) ใช่หรือไม่?`)) {
-      return;
-    }
+    const confirmed = await this.confirmDialog.confirm({
+      title: decision === 'APPROVED' ? 'ยืนยันอนุมัติคำขอเบิกปุ๋ย' : 'ยืนยันไม่อนุมัติคำขอ',
+      message: `ยืนยัน${decision === 'APPROVED' ? 'อนุมัติคำขอเบิกปุ๋ย' + amountText : 'ไม่อนุมัติคำขอเบิกปุ๋ย'} ของ ${req.FarmerName} (แปลง ${req.PlotCode}) ใช่หรือไม่?`,
+      confirmText: decision === 'APPROVED' ? 'ยืนยันอนุมัติ' : 'ยืนยันไม่อนุมัติ',
+      cancelText: 'ยกเลิก',
+      tone: decision === 'APPROVED' ? 'confirm' : 'danger',
+    });
+    if (!confirmed) return;
 
     this.reviewingReqId.set(req.RequisitionID);
     try {
@@ -341,22 +435,29 @@ export class FarmerWizard implements OnInit {
       delete this.draftPrices[req.RequisitionID];
       await this.loadRequisitions();
     } catch (err: any) {
-      window.alert(err?.error?.error || 'ไม่สามารถบันทึกผลการพิจารณาได้');
+      await this.confirmDialog.alert(err?.error?.error || 'ไม่สามารถบันทึกผลการพิจารณาได้', 'เกิดข้อผิดพลาด');
     } finally {
       this.reviewingReqId.set(null);
     }
   }
 
   async deleteRequisition(req: StaffRequisition) {
-    if (!window.confirm(`ต้องการลบคำขอเบิกปุ๋ยของ ${req.FarmerName} (แปลง ${req.PlotCode}) ใช่หรือไม่?`)) {
-      return;
-    }
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'ยืนยันลบคำขอเบิกปุ๋ย',
+      message: `ต้องการลบคำขอเบิกปุ๋ยของ ${req.FarmerName} (แปลง ${req.PlotCode}) ใช่หรือไม่?`,
+      detail: 'รายการที่ลบแล้วไม่สามารถกู้คืนได้',
+      confirmText: 'ยืนยันการลบ',
+      cancelText: 'ยกเลิก',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
     this.deletingReqId.set(req.RequisitionID);
     try {
       await this.requisitionService.delete(req.RequisitionID);
       await this.loadRequisitions();
     } catch {
-      window.alert('ไม่สามารถลบคำขอได้');
+      await this.confirmDialog.alert('ไม่สามารถลบคำขอได้', 'เกิดข้อผิดพลาด');
     } finally {
       this.deletingReqId.set(null);
     }
@@ -388,6 +489,23 @@ export class FarmerWizard implements OnInit {
       this.feedError.set('ไม่สามารถโหลดรายการประเมินดินจากชาวไร่ได้');
     } finally {
       this.isLoadingFeed.set(false);
+    }
+  }
+
+  async refreshStaffFeed() {
+    if (this.isRefreshingFeed()) return;
+    this.isRefreshingFeed.set(true);
+    this.feedRefreshDone.set(false);
+    if (this.feedRefreshTimer) clearTimeout(this.feedRefreshTimer);
+    try {
+      await Promise.all([
+        this.loadStaffFeed(),
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]);
+      this.feedRefreshDone.set(true);
+      this.feedRefreshTimer = setTimeout(() => this.feedRefreshDone.set(false), 1800);
+    } finally {
+      this.isRefreshingFeed.set(false);
     }
   }
 
@@ -476,15 +594,22 @@ export class FarmerWizard implements OnInit {
   async deleteFeedItem(item: StaffSuitabilityItem) {
     const id = Number(item.AssessmentID);
     if (!Number.isInteger(id)) return;
-    if (!window.confirm(`ต้องการลบประวัติการประเมินของแปลง ${item.PlotCode} (${item.FarmerName}) ใช่หรือไม่?`)) {
-      return;
-    }
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'ยืนยันลบประวัติการประเมินดิน',
+      message: `ต้องการลบประวัติการประเมินของแปลง ${item.PlotCode} (${item.FarmerName}) ใช่หรือไม่?`,
+      detail: 'รายการที่ลบแล้วไม่สามารถกู้คืนได้',
+      confirmText: 'ยืนยันการลบ',
+      cancelText: 'ยกเลิก',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
     this.deletingId.set(id);
     try {
       await this.suitabilityService.deleteAssessment(id);
       await this.loadStaffFeed();
     } catch {
-      window.alert('ไม่สามารถลบรายการประเมินได้ กรุณาลองใหม่อีกครั้ง');
+      await this.confirmDialog.alert('ไม่สามารถลบรายการประเมินได้ กรุณาลองใหม่อีกครั้ง', 'เกิดข้อผิดพลาด');
     } finally {
       this.deletingId.set(null);
     }

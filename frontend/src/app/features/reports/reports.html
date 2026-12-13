@@ -68,7 +68,15 @@
         <div class="search-box">
           <input type="text" [(ngModel)]="searchTerm" (input)="filterData()" placeholder="ค้นหารหัสแปลง, เกษตรกร, หรือระดับ S1-N...">
         </div>
-        <button class="btn-glow" (click)="fetchReportsData()">↻ โหลดข้อมูลใหม่</button>
+        <button
+          type="button"
+          class="btn-glow"
+          (click)="refreshAll()"
+          [disabled]="isRefreshing() || isLoading()"
+        >
+          <span [class.refresh-spin]="isRefreshing()">{{ refreshDone() ? '✓' : '↻' }}</span>
+          {{ isRefreshing() ? 'กำลังโหลด...' : (refreshDone() ? 'อัปเดตแล้ว' : 'โหลดข้อมูลใหม่') }}
+        </button>
       </div>
 
       <div class="table-responsive">

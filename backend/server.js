@@ -15,6 +15,15 @@ process.on('unhandledRejection', (reason, promise) => {
 requireJwtSecret();
 
 const app = express();
+app.set('etag', false);
+
+// Prevent browsers from serving stale cached GET responses when users click Refresh.
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.set('Pragma', 'no-cache');
+  res.set('Expires', '0');
+  next();
+});
 
 // Phase 7, STEP 4: CORS whitelist, not open cors(). The origins below are
 // the real ones this project actually runs on — confirmed by testing, not

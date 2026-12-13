@@ -26,6 +26,9 @@ export class Import implements OnInit {
   errorMessage = signal<string | null>(null);
   history = signal<ImportHistoryItem[]>([]);
   isLoadingHistory = signal<boolean>(false);
+  isRefreshingHistory = signal<boolean>(false);
+  refreshHistoryDone = signal<boolean>(false);
+  private refreshHistoryTimer: ReturnType<typeof setTimeout> | null = null;
   isDownloadingTemplate = signal<boolean>(false);
   showTemplateModal = signal<boolean>(false);
 
@@ -68,6 +71,23 @@ export class Import implements OnInit {
       console.error('Failed to fetch import history', err);
     } finally {
       this.isLoadingHistory.set(false);
+    }
+  }
+
+  async refreshHistory() {
+    if (this.isRefreshingHistory()) return;
+    this.isRefreshingHistory.set(true);
+    this.refreshHistoryDone.set(false);
+    if (this.refreshHistoryTimer) clearTimeout(this.refreshHistoryTimer);
+    try {
+      await Promise.all([
+        this.fetchHistory(),
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]);
+      this.refreshHistoryDone.set(true);
+      this.refreshHistoryTimer = setTimeout(() => this.refreshHistoryDone.set(false), 1800);
+    } finally {
+      this.isRefreshingHistory.set(false);
     }
   }
 

@@ -13,8 +13,14 @@
       </div>
     </div>
     <div class="action-area">
-      <button class="btn-glow" (click)="fetchSchedule()">
-        <span>↻</span> โหลดข้อมูลล่าสุด
+      <button
+        type="button"
+        class="btn-glow"
+        (click)="refreshAll()"
+        [disabled]="isRefreshing() || isLoading()"
+      >
+        <span [class.refresh-spin]="isRefreshing()">{{ refreshDone() ? '✓' : '↻' }}</span>
+        {{ isRefreshing() ? 'กำลังโหลด...' : (refreshDone() ? 'อัปเดตแล้ว' : 'โหลดข้อมูลล่าสุด') }}
       </button>
     </div>
   </div>

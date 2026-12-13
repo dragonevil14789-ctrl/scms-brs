@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AuthService } from '../../services/api/auth.service';
 import { UserService } from '../../services/api/user.service';
+import { ConfirmDialogService } from '../../core/services/confirm-dialog.service';
 import { ManagedUser, RoleOption } from '../../models/api.models';
 
 @Component({
@@ -15,6 +16,7 @@ import { ManagedUser, RoleOption } from '../../models/api.models';
 export class Settings implements OnInit {
   private authService = inject(AuthService);
   private userService = inject(UserService);
+  private confirmDialog = inject(ConfirmDialogService);
 
   isAdmin = this.authService.getStoredUser()?.role === 'ADMIN';
   currentUserId = this.authService.getStoredUser()?.userId ?? null;
@@ -288,7 +290,14 @@ export class Settings implements OnInit {
 
   async deleteUser(user: ManagedUser) {
     if (this.isSelfUser(user)) return;
-    const confirmed = window.confirm(`ต้องการลบบัญชีผู้ใช้งาน "${user.Username}" (${user.FullName}) ใช่หรือไม่?`);
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'ยืนยันลบบัญชีผู้ใช้งาน',
+      message: `ต้องการลบบัญชี "${user.Username}" (${user.FullName}) ออกจากระบบใช่หรือไม่?`,
+      detail: 'เมื่อลบแล้วบัญชีนี้จะไม่สามารถเข้าสู่ระบบฝั่งเจ้าหน้าที่ได้อีก',
+      confirmText: 'ยืนยันการลบ',
+      cancelText: 'ยกเลิก',
+      tone: 'danger',
+    });
     if (!confirmed) return;
 
     this.deletingUserId.set(user.UserID);

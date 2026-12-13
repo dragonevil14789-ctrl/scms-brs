@@ -7,16 +7,23 @@
       <p>ติดตามข้อมูลเกษตรกร แปลงอ้อย ค่าความหวาน CCS และสั่งการแปลงเสี่ยงแบบเรียลไทม์</p>
     </div>
     <div class="hero-actions">
-      <div class="hero-status" [class.loading]="isLoading()" aria-live="polite">
-        <span class="hero-status-dot" [class.loading]="isLoading()" aria-hidden="true"></span>
+      <div class="hero-status" [class.loading]="isLoading() || isRefreshing()" aria-live="polite">
+        <span class="hero-status-dot" [class.loading]="isLoading() || isRefreshing()" aria-hidden="true"></span>
         <span>
-          <strong>{{ isLoading() ? 'กำลังประมวลผลข้อมูล' : 'ระบบออนไลน์ (Live)' }}</strong>
-          <small>ปรับข้อมูลตามตัวกรองที่เลือก</small>
+          <strong>{{ (isLoading() || isRefreshing()) ? 'กำลังประมวลผลข้อมูล' : 'ระบบออนไลน์ (Live)' }}</strong>
+          <small>{{ refreshedAt() ? 'อัปเดตล่าสุด ' + refreshedAt() : 'ปรับข้อมูลตามตัวกรองที่เลือก' }}</small>
         </span>
       </div>
-      <button class="hero-refresh" type="button" (click)="applyFilters()" [disabled]="isLoading()" aria-label="อัปเดตข้อมูล">
-        <span class="refresh-icon">↻</span>
-        <span>รีเฟรช</span>
+      <button
+        class="hero-refresh"
+        [class.done]="refreshDone()"
+        type="button"
+        (click)="refreshAll()"
+        [disabled]="isLoading() || isRefreshing()"
+        aria-label="อัปเดตข้อมูล"
+      >
+        <span class="refresh-icon" [class.refresh-spin]="isRefreshing()">{{ refreshDone() ? '✓' : '↻' }}</span>
+        <span>{{ isRefreshing() ? 'กำลังรีเฟรช...' : (refreshDone() ? 'อัปเดตแล้ว' : 'รีเฟรช') }}</span>
       </button>
     </div>
   </div>

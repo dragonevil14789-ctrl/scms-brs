@@ -7,6 +7,7 @@ import { AuthService } from './services/api/auth.service';
 import { LoginResponse } from './models/api.models';
 import { FilterBridgeService } from './core/services/filter-bridge.service';
 import { RequisitionService, StaffNotificationItem } from './services/api/requisition.service';
+import { ConfirmDialogService } from './core/services/confirm-dialog.service';
 
 @Component({
   selector: 'app-root',
@@ -20,6 +21,7 @@ export class App implements OnInit, OnDestroy {
   private auth = inject(AuthService);
   private filterBridge = inject(FilterBridgeService);
   private requisitionService = inject(RequisitionService);
+  confirmDialog = inject(ConfirmDialogService);
 
   isLoginPage = signal<boolean>(false);
   currentUser = this.auth.currentUser;
@@ -91,10 +93,18 @@ export class App implements OnInit, OnDestroy {
         this.loadNotifications();
       }
     }, 25000);
+    window.addEventListener('scms:refresh-notifications', this.handleExternalNotifRefresh);
   }
+
+  private handleExternalNotifRefresh = () => {
+    if (!this.isLoginPage() && this.currentUser() && this.currentUser()?.role !== 'FARMER') {
+      this.loadNotifications();
+    }
+  };
 
   ngOnDestroy() {
     if (this.notifPollTimer) clearInterval(this.notifPollTimer);
+    window.removeEventListener('scms:refresh-notifications', this.handleExternalNotifRefresh);
   }
 
   async loadNotifications() {

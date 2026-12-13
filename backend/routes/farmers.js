@@ -325,6 +325,44 @@ router.put('/farmers/:farmer_id/citizen-id', authRequired, requireRole('ADMIN', 
   });
 }));
 
+// DELETE /api/farmers/:farmer_id/citizen-id -> revoke farmer portal access (e.g. non-renewing farmer)
+// Clears FARMERS.CitizenID and deactivates their FARMER login account while preserving plot/yield history.
+router.delete('/farmers/:farmer_id/citizen-id', authRequired, requireRole('ADMIN', 'MANAGER', 'STAFF'), asyncHandler(async (req, res) => {
+  const farmerId = Number.parseInt(req.params.farmer_id, 10);
+  if (!Number.isInteger(farmerId)) throw new AppError('Invalid farmer id', 400);
+
+  const pool = await poolPromise;
+  await ensureCitizenIdSchema(pool);
+
+  const checkRes = await pool.request()
+    .input('farmerId', farmerId)
+    .query('SELECT FarmerID, QuotaCode, FullName, CitizenID FROM FARMERS WHERE FarmerID = @farmerId');
+
+  if (!checkRes.recordset.length) {
+    throw new AppError('ไม่พบข้อมูลเกษตรกรในระบบ', 404);
+  }
+
+  await pool.request()
+    .input('farmerId', farmerId)
+    .query(`
+      UPDATE FARMERS
+      SET CitizenID = NULL, UpdatedAt = SYSUTCDATETIME()
+      WHERE FarmerID = @farmerId;
+
+      UPDATE USERS
+      SET IsActive = 0, UpdatedAt = SYSUTCDATETIME()
+      WHERE FarmerID = @farmerId
+        AND RoleID IN (SELECT RoleID FROM ROLES WHERE RoleCode = 'FARMER');
+    `);
+
+  res.json({
+    revoked: true,
+    farmerId,
+    fullName: checkRes.recordset[0].FullName,
+    quotaCode: checkRes.recordset[0].QuotaCode,
+  });
+}));
+
 // POST /api/farmers/register-citizen -> link CitizenID by QuotaCode (or create new BRR farmer) and activate login
 router.post('/farmers/register-citizen', authRequired, requireRole('ADMIN', 'MANAGER', 'STAFF'), asyncHandler(async (req, res) => {
   const rawQuota = String(req.body?.quotaCode || '').trim();
