@@ -260,8 +260,91 @@ $transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
           box-shadow: 0 0 16px rgba(14, 165, 233, 0.5);
         }
       }
+      &.sat-refresh-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        padding: 0.5rem 1.05rem;
+        border-radius: 9999px;
+        background: linear-gradient(135deg, #ffffff 0%, #f0f9ff 100%);
+        color: #0369a1;
+        border: 1.5px solid rgba(14, 165, 233, 0.42);
+        box-shadow: 0 2px 10px rgba(2, 132, 199, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+        font-weight: 700;
+        letter-spacing: 0.01em;
+        transition: all 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+
+        .sat-live-dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: #10b981;
+          box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55);
+          animation: satLivePulse 2.2s infinite;
+          flex-shrink: 0;
+        }
+
+        .sat-icon {
+          flex-shrink: 0;
+          transition: transform 0.25s ease;
+        }
+
+        &:hover:not(:disabled) {
+          background: linear-gradient(135deg, #0284c7 0%, #0ea5e9 100%);
+          color: #ffffff;
+          border-color: #0284c7;
+          transform: translateY(-1px);
+          box-shadow: 0 6px 18px rgba(2, 132, 199, 0.32);
+
+          .sat-live-dot {
+            background: #a7f3d0;
+          }
+
+          .sat-icon:not(.sat-spin) {
+            transform: rotate(35deg);
+          }
+        }
+
+        &:active:not(:disabled) {
+          transform: translateY(0);
+        }
+
+        &.is-done {
+          background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%);
+          color: #047857;
+          border-color: #34d399;
+          box-shadow: 0 3px 12px rgba(16, 185, 129, 0.2);
+        }
+
+        &.is-loading {
+          background: linear-gradient(135deg, #e0f2fe 0%, #bae6fd 100%);
+          color: #0369a1;
+          border-color: #38bdf8;
+        }
+
+        &:disabled {
+          opacity: 0.8;
+          cursor: not-allowed;
+        }
+
+        .sat-spin {
+          display: inline-block;
+          animation: satSpin 0.85s linear infinite;
+        }
+      }
     }
   }
+}
+
+@keyframes satSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes satLivePulse {
+  0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); }
+  70% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
 }
 
 /* ⬇️ จุดแก้หลัก: ต้องเป็น height ไม่ใช่ min-height */

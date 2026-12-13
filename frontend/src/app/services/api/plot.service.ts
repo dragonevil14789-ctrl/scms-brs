@@ -28,25 +28,28 @@ export class PlotService {
     return firstValueFrom(this.http.get<any>(`${this.base}/satellite/point`, { params }));
   }
 
-  satelliteBatch(plots: { plot_id: number; lat: number; lng: number }[]): Promise<{
+  satelliteBatch(plots: { plot_id: number; lat: number; lng: number }[], forceRefresh = false): Promise<{
     data: Record<string, any>;
     count: number;
-    meta?: { satelliteDate?: string; satellitePlatform?: string; cloudCoverPct?: number; weatherTime?: string };
+    meta?: { satelliteDate?: string; satellitePlatform?: string; cloudCoverPct?: number; weatherTime?: string; fetchedAt?: string };
   }> {
-    return firstValueFrom(this.http.post<any>(`${this.base}/satellite/batch`, { plots }));
+    return firstValueFrom(this.http.post<any>(`${this.base}/satellite/batch`, { plots, refresh: forceRefresh }));
   }
 
-  latestSatelliteLayer(): Promise<{
+  latestSatelliteLayer(forceRefresh = false): Promise<{
     tileUrl: string;
     underlayUrl?: string | null;
     tileLayers?: { url: string; bounds?: [[number, number], [number, number]] | null; sceneId?: string }[];
     latestDate?: string | null;
+    fetchedAt?: string | null;
+    checkedAt?: string | null;
     platform?: string;
     cloudCoverPct?: number | null;
     minZoom?: number;
     maxNativeZoom?: number;
     maxZoom?: number;
   }> {
-    return firstValueFrom(this.http.get<any>(`${this.base}/satellite/latest-layer`));
+    const params = forceRefresh ? new HttpParams().set('refresh', '1') : undefined;
+    return firstValueFrom(this.http.get<any>(`${this.base}/satellite/latest-layer`, { params }));
   }
 }

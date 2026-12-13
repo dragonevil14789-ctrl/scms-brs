@@ -29,17 +29,30 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
     satellitePlatform?: string;
     cloudCoverPct?: number;
     weatherTime?: string;
+    fetchedAt?: string;
   } | null>(null);
+  latestLayerMeta = signal<{
+    latestDate?: string | null;
+    checkedAt?: string | null;
+    platform?: string | null;
+    cloudCoverPct?: number | null;
+  } | null>(null);
+  isRefreshingSatellite = signal(false);
+  satRefreshDone = signal(false);
   error = signal<string | null>(null);
 
   private map: any;
   private layerGroup: any;
   private layerControl: any;
+  private sentinel2BaseLayer: any = null;
   private resizeObserver?: ResizeObserver;
   private hasFittedOnce = false;
   private destroyed = false;
   private hasRequestedBatchTelemetry = false;
   private initInvalidateTimer: ReturnType<typeof setTimeout> | null = null;
+  private satelliteAutoRefreshTimer: ReturnType<typeof setInterval> | null = null;
+  private satRefreshDoneTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly SATELLITE_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
   async ngAfterViewInit() {
     try {
@@ -51,12 +64,12 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
       const list = res.data || [];
       this.plots.set(list);
       this.renderMarkers();
-      // Defer heavy batch Sentinel-2 + Open-Meteo fetch until NDVI/Water mode is selected;
-      // single-point live telemetry still loads on demand when a plot marker popup opens.
-      if (this.viewMode() !== 'standard') {
-        this.loadLiveTelemetry(list);
+      // Pre-warm live NDVI + soil moisture silently in background so switching modes is instant (0ms)
+      if (list.length > 0) {
+        void this.loadLiveTelemetry(list, false);
       }
-      this.attachLatestSentinel2BaseLayer();
+      this.attachLatestSentinel2BaseLayer(false);
+      this.startSatelliteAutoRefresh();
     } catch (err) {
       if (!this.destroyed) {
         this.error.set(err instanceof Error ? err.message : 'ไม่สามารถโหลดแผนที่แปลงอ้อยได้');
@@ -74,9 +87,18 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
       clearTimeout(this.initInvalidateTimer);
       this.initInvalidateTimer = null;
     }
+    if (this.satelliteAutoRefreshTimer) {
+      clearInterval(this.satelliteAutoRefreshTimer);
+      this.satelliteAutoRefreshTimer = null;
+    }
+    if (this.satRefreshDoneTimer) {
+      clearTimeout(this.satRefreshDoneTimer);
+      this.satRefreshDoneTimer = null;
+    }
     this.resizeObserver?.disconnect();
     this.map?.remove();
     this.map = null;
+    this.sentinel2BaseLayer = null;
   }
 
   setViewMode(mode: 'standard' | 'ndvi' | 'water') {
@@ -87,23 +109,86 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
     this.renderMarkers();
   }
 
-  formatThaiDate(raw?: string | null): string {
-    if (!raw) return '-';
+  private getBangkokParts(raw?: string | null) {
+    if (!raw) return null;
     const d = new Date(raw);
-    if (Number.isNaN(d.getTime())) return '-';
-    const dd = String(d.getDate()).padStart(2, '0');
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const beYear = d.getFullYear() + 543;
-    return `${dd}/${mm}/${beYear}`;
+    if (Number.isNaN(d.getTime())) return null;
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Bangkok',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(d);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
+    const beYear = Number(get('year')) + 543;
+    return {
+      dd: get('day'),
+      mm: get('month'),
+      beYear,
+      hh: get('hour'),
+      min: get('minute'),
+    };
+  }
+
+  formatThaiDate(raw?: string | null): string {
+    const p = this.getBangkokParts(raw);
+    if (!p) return '-';
+    return `${p.dd}/${p.mm}/${p.beYear}`;
+  }
+
+  formatThaiDateTime(raw?: string | null): string {
+    const p = this.getBangkokParts(raw);
+    if (!p) return '-';
+    return `${p.dd}/${p.mm}/${p.beYear} ${p.hh}:${p.min} น.`;
   }
 
   formatWeatherHour(raw?: string | null): string {
     if (!raw) return '-';
+    const isoDate = String(raw).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/);
+    if (isoDate) {
+      const beYear = Number(isoDate[1]) + 543;
+      return `${isoDate[3]}/${isoDate[2]}/${beYear} ${isoDate[4]} น.`;
+    }
     const match = String(raw).match(/T(\d{2}:\d{2})/);
     return match ? `${match[1]} น.` : raw;
   }
 
-  private async loadLiveTelemetry(list: any[]) {
+  private startSatelliteAutoRefresh() {
+    if (this.satelliteAutoRefreshTimer) clearInterval(this.satelliteAutoRefreshTimer);
+    this.satelliteAutoRefreshTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (this.destroyed || !this.map || this.isRefreshingSatellite()) return;
+      void this.refreshSatellite(true, true);
+    }, this.SATELLITE_REFRESH_INTERVAL_MS);
+  }
+
+  async refreshSatellite(force = true, silent = false) {
+    if (this.isRefreshingSatellite()) return;
+    this.isRefreshingSatellite.set(true);
+    if (!silent) this.satRefreshDone.set(false);
+    if (this.satRefreshDoneTimer) clearTimeout(this.satRefreshDoneTimer);
+    try {
+      const tasks: Promise<unknown>[] = [this.attachLatestSentinel2BaseLayer(force)];
+      if (this.viewMode() !== 'standard' && this.plots().length > 0) {
+        tasks.push(this.loadLiveTelemetry(this.plots(), force));
+      }
+      if (!silent) {
+        tasks.push(new Promise((resolve) => setTimeout(resolve, 350)));
+      }
+      await Promise.all(tasks);
+      if (!silent && !this.destroyed) {
+        this.satRefreshDone.set(true);
+        this.satRefreshDoneTimer = setTimeout(() => this.satRefreshDone.set(false), 2000);
+      }
+    } finally {
+      if (!this.destroyed) this.isRefreshingSatellite.set(false);
+    }
+  }
+
+  private async loadLiveTelemetry(list: any[], forceRefresh = false) {
     const valid = list
       .filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng)))
       .slice(0, 500)
@@ -114,28 +199,42 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
 
     this.isLoadingTelemetry.set(true);
     try {
-      const res = await this.api.getSatelliteBatch(valid);
+      const res = await this.api.getSatelliteBatch(valid, forceRefresh);
       if (this.destroyed) return;
       this.telemetryMap.set(res.data || {});
       if (res.meta) this.telemetryMeta.set(res.meta);
       this.renderMarkers();
     } catch (e) {
-      this.hasRequestedBatchTelemetry = false;
+      if (!forceRefresh) this.hasRequestedBatchTelemetry = false;
       console.warn('Could not fetch live satellite telemetry:', e);
     } finally {
       if (!this.destroyed) this.isLoadingTelemetry.set(false);
     }
   }
 
-  private async attachLatestSentinel2BaseLayer() {
+  private async attachLatestSentinel2BaseLayer(forceRefresh = false) {
     try {
-      const cfg = await this.api.getLatestSatelliteLayer();
-      if ((!cfg?.tileUrl && !cfg?.underlayUrl) || !this.map || !this.layerControl) return;
+      const cfg = await this.api.getLatestSatelliteLayer(forceRefresh);
+      if (this.destroyed || (!cfg?.tileUrl && !cfg?.underlayUrl) || !this.map || !this.layerControl) return;
 
-      const dateTag = cfg.latestDate ? ` (${this.formatThaiDate(cfg.latestDate)})` : ' (อัปเดตทุก 5 วัน)';
-      const label = `🛰️ ดาวเทียมล่าสุด Sentinel-2${dateTag}`;
+      const checkedAt = cfg.checkedAt || cfg.fetchedAt || new Date().toISOString();
+      this.latestLayerMeta.set({
+        latestDate: cfg.latestDate || null,
+        checkedAt,
+        platform: cfg.platform || 'Sentinel-2',
+        cloudCoverPct: cfg.cloudCoverPct ?? null,
+      });
+
+      const label = `🛰️ ดาวเทียมล่าสุด Sentinel-2 (ดึงภาพล่าสุด ${this.formatThaiDateTime(checkedAt)})`;
 
       this.zone.runOutsideAngular(() => {
+        const wasActive = this.sentinel2BaseLayer ? this.map.hasLayer(this.sentinel2BaseLayer) : false;
+        if (this.sentinel2BaseLayer) {
+          this.layerControl.removeLayer(this.sentinel2BaseLayer);
+          if (wasActive) this.map.removeLayer(this.sentinel2BaseLayer);
+          this.sentinel2BaseLayer = null;
+        }
+
         const layers: any[] = [];
         if (cfg.underlayUrl) {
           layers.push(
@@ -161,7 +260,11 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
         }
 
         const composite = layers.length > 1 ? L.layerGroup(layers) : layers[0];
+        this.sentinel2BaseLayer = composite;
         this.layerControl.addBaseLayer(composite, label);
+        if (wasActive) {
+          composite.addTo(this.map);
+        }
       });
     } catch (e) {
       console.warn('Could not attach latest Sentinel-2 RGB layer:', e);
@@ -259,7 +362,7 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
     popupEl.style.minWidth = '245px';
 
     const satBadge = t?.satelliteDate
-      ? `🛰️ ${this.escHtml(t.satellitePlatform || 'Sentinel-2')} · ${this.formatThaiDate(t.satelliteDate)}`
+      ? `🛰️ ${this.escHtml(t.satellitePlatform || 'Sentinel-2')} · ${this.formatThaiDateTime(t.satelliteDate)}`
       : telemetryFailed
         ? '🛰️ ไม่สามารถดึงข้อมูลดาวเทียมได้'
         : this.isLoadingTelemetry()

@@ -51,8 +51,21 @@ export class MapView implements AfterViewInit, OnDestroy {
     satellitePlatform?: string;
     cloudCoverPct?: number;
     weatherTime?: string;
+    fetchedAt?: string;
   } | null>(null);
+  latestLayerMeta = signal<{
+    latestDate?: string | null;
+    checkedAt?: string | null;
+    platform?: string | null;
+    cloudCoverPct?: number | null;
+  } | null>(null);
+  isRefreshingSatellite = signal(false);
+  satRefreshDone = signal(false);
   private telemetryBatchToken = 0;
+  private sentinel2BaseLayer: any = null;
+  private satelliteAutoRefreshTimer: ReturnType<typeof setInterval> | null = null;
+  private satRefreshDoneTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly SATELLITE_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
   selectedProvince = 'บุรีรัมย์';
   selectedZone = '';
@@ -85,7 +98,8 @@ export class MapView implements AfterViewInit, OnDestroy {
       }
 
       await this.initLeaflet();
-      this.attachLatestSentinel2BaseLayer();
+      this.attachLatestSentinel2BaseLayer(false);
+      this.startSatelliteAutoRefresh();
       await Promise.all([this.fetchFilters(), this.fetchPlots()]);
     } catch (err) {
       this.error.set(err instanceof Error ? err.message : 'ไม่สามารถเริ่มต้นแผนที่ได้');
@@ -97,9 +111,18 @@ export class MapView implements AfterViewInit, OnDestroy {
     this.plotsRequestToken++; // invalidate any in-flight fetchPlots()
     this.filtersRequestToken++; // invalidate any in-flight fetchFilters()
     this.telemetryBatchToken++; // invalidate any in-flight satellite batch
+    if (this.satelliteAutoRefreshTimer) {
+      clearInterval(this.satelliteAutoRefreshTimer);
+      this.satelliteAutoRefreshTimer = null;
+    }
+    if (this.satRefreshDoneTimer) {
+      clearTimeout(this.satRefreshDoneTimer);
+      this.satRefreshDoneTimer = null;
+    }
     this.resizeObserver?.disconnect();
     this.map?.remove();
     this.map = null;
+    this.sentinel2BaseLayer = null;
   }
 
   private async loadLeafletAssets() {
@@ -239,8 +262,13 @@ export class MapView implements AfterViewInit, OnDestroy {
       const raw: MapPlot[] = result.data ?? [];
       this.plots.set(raw);
       this.renderMarkers(raw);
+      // Pre-warm live NDVI + soil moisture silently in background so switching
+      // to NDVI or Water mode renders colored markers INSTANTLY (0ms wait)!
+      const valid = this.normalize(raw);
       if (this.viewMode() !== 'standard') {
-        this.loadBatchTelemetry(this.normalize(raw));
+        void this.loadBatchTelemetry(valid, false);
+      } else if (valid.length > 0 && valid.length <= 2500) {
+        void this.loadBatchTelemetry(valid, false);
       }
     } catch (err) {
       if (requestToken !== this.plotsRequestToken) return;
@@ -301,31 +329,111 @@ export class MapView implements AfterViewInit, OnDestroy {
     }
   }
 
-  formatThaiDate(raw?: string | null): string {
-    if (!raw) return '-';
+  private getBangkokParts(raw?: string | null) {
+    if (!raw) return null;
     const d = new Date(raw);
-    if (Number.isNaN(d.getTime())) return '-';
-    const dd = String(d.getDate()).padStart(2, '0');
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const beYear = d.getFullYear() + 543;
-    return `${dd}/${mm}/${beYear}`;
+    if (Number.isNaN(d.getTime())) return null;
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Bangkok',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(d);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
+    const beYear = Number(get('year')) + 543;
+    return {
+      dd: get('day'),
+      mm: get('month'),
+      beYear,
+      hh: get('hour'),
+      min: get('minute'),
+    };
+  }
+
+  formatThaiDate(raw?: string | null): string {
+    const p = this.getBangkokParts(raw);
+    if (!p) return '-';
+    return `${p.dd}/${p.mm}/${p.beYear}`;
+  }
+
+  formatThaiDateTime(raw?: string | null): string {
+    const p = this.getBangkokParts(raw);
+    if (!p) return '-';
+    return `${p.dd}/${p.mm}/${p.beYear} ${p.hh}:${p.min} น.`;
   }
 
   formatWeatherHour(raw?: string | null): string {
     if (!raw) return '-';
+    const isoDate = String(raw).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/);
+    if (isoDate) {
+      const beYear = Number(isoDate[1]) + 543;
+      return `${isoDate[3]}/${isoDate[2]}/${beYear} ${isoDate[4]} น.`;
+    }
     const match = String(raw).match(/T(\d{2}:\d{2})/);
     return match ? `${match[1]} น.` : raw;
   }
 
-  private async attachLatestSentinel2BaseLayer() {
+  private startSatelliteAutoRefresh() {
+    if (this.satelliteAutoRefreshTimer) clearInterval(this.satelliteAutoRefreshTimer);
+    this.satelliteAutoRefreshTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (!this.map || this.isRefreshingSatellite()) return;
+      void this.refreshSatellite(true, true);
+    }, this.SATELLITE_REFRESH_INTERVAL_MS);
+  }
+
+  async refreshSatellite(force = true, silent = false) {
+    if (this.isRefreshingSatellite()) return;
+    this.isRefreshingSatellite.set(true);
+    if (!silent) this.satRefreshDone.set(false);
+    if (this.satRefreshDoneTimer) clearTimeout(this.satRefreshDoneTimer);
     try {
-      const cfg = await this.plotService.latestSatelliteLayer();
+      const tasks: Promise<unknown>[] = [this.attachLatestSentinel2BaseLayer(force)];
+      if (this.viewMode() !== 'standard') {
+        const valid = this.normalize(this.plots());
+        if (valid.length) {
+          tasks.push(this.loadBatchTelemetry(valid, force));
+        }
+      }
+      if (!silent) {
+        tasks.push(new Promise((resolve) => setTimeout(resolve, 350)));
+      }
+      await Promise.all(tasks);
+      if (!silent) {
+        this.satRefreshDone.set(true);
+        this.satRefreshDoneTimer = setTimeout(() => this.satRefreshDone.set(false), 2000);
+      }
+    } finally {
+      this.isRefreshingSatellite.set(false);
+    }
+  }
+
+  private async attachLatestSentinel2BaseLayer(forceRefresh = false) {
+    try {
+      const cfg = await this.plotService.latestSatelliteLayer(forceRefresh);
       if ((!cfg?.tileUrl && !cfg?.underlayUrl) || !this.map || !this.layerControl) return;
 
-      const dateTag = cfg.latestDate ? ` (${this.formatThaiDate(cfg.latestDate)})` : ' (อัปเดตทุก 5 วัน)';
-      const label = `🛰️ ดาวเทียมล่าสุด Sentinel-2${dateTag}`;
+      const checkedAt = cfg.checkedAt || cfg.fetchedAt || new Date().toISOString();
+      this.latestLayerMeta.set({
+        latestDate: cfg.latestDate || null,
+        checkedAt,
+        platform: cfg.platform || 'Sentinel-2',
+        cloudCoverPct: cfg.cloudCoverPct ?? null,
+      });
+
+      const label = `🛰️ ดาวเทียมล่าสุด Sentinel-2 (ดึงภาพล่าสุด ${this.formatThaiDateTime(checkedAt)})`;
 
       this.zone.runOutsideAngular(() => {
+        const wasActive = this.sentinel2BaseLayer ? this.map.hasLayer(this.sentinel2BaseLayer) : false;
+        if (this.sentinel2BaseLayer) {
+          this.layerControl.removeLayer(this.sentinel2BaseLayer);
+          if (wasActive) this.map.removeLayer(this.sentinel2BaseLayer);
+          this.sentinel2BaseLayer = null;
+        }
+
         const layers: any[] = [];
         if (cfg.underlayUrl) {
           layers.push(
@@ -351,26 +459,31 @@ export class MapView implements AfterViewInit, OnDestroy {
         }
 
         const composite = layers.length > 1 ? L.layerGroup(layers) : layers[0];
+        this.sentinel2BaseLayer = composite;
         this.layerControl.addBaseLayer(composite, label);
+        if (wasActive) {
+          composite.addTo(this.map);
+        }
       });
     } catch (e) {
       console.warn('Could not attach latest Sentinel-2 RGB layer:', e);
     }
   }
 
-  private async loadBatchTelemetry(validPlots: MapPlot[]) {
+  private async loadBatchTelemetry(validPlots: MapPlot[], forceRefresh = false) {
     const existing = this.telemetryMap();
-    const missing = validPlots
-      .filter((p) => !existing[String(p.plot_id)])
+    const targetPlots = (forceRefresh
+      ? validPlots
+      : validPlots.filter((p) => !existing[String(p.plot_id)]))
       .slice(0, 5000)
       .map((p) => ({ plot_id: p.plot_id, lat: p.lat, lng: p.lng }));
 
-    if (!missing.length) return;
+    if (!targetPlots.length) return;
 
     const token = ++this.telemetryBatchToken;
     this.isLoadingTelemetry.set(true);
     try {
-      const res = await this.plotService.satelliteBatch(missing);
+      const res = await this.plotService.satelliteBatch(targetPlots, forceRefresh);
       if (token !== this.telemetryBatchToken) return;
       this.telemetryMap.update((cur) => ({ ...cur, ...(res.data || {}) }));
       if (res.meta) this.telemetryMeta.set(res.meta);
@@ -485,7 +598,7 @@ export class MapView implements AfterViewInit, OnDestroy {
     const v = (i: unknown) => (i === null || i === undefined || i === '' ? '-' : esc(i));
 
     const satBadge = t?.satelliteDate
-      ? `🛰️ ${esc(t.satellitePlatform || 'Sentinel-2')} · ${this.formatThaiDate(t.satelliteDate)}`
+      ? `🛰️ ${esc(t.satellitePlatform || 'Sentinel-2')} · ${this.formatThaiDateTime(t.satelliteDate)}`
       : telemetryFailed
         ? '🛰️ ไม่สามารถดึงข้อมูลดาวเทียมได้'
         : '🛰️ กำลังดึงข้อมูลจริง...';

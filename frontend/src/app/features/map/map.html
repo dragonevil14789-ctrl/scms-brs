@@ -2,9 +2,11 @@
   <div class="header-section glass-panel">
     <div class="title-area">
       <div class="icon-box" aria-hidden="true">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/>
-          <line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+          stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21" />
+          <line x1="9" y1="3" x2="9" y2="18" />
+          <line x1="15" y1="6" x2="15" y2="21" />
         </svg>
       </div>
       <div>
@@ -61,21 +63,45 @@
   <div class="view-mode-bar glass-panel">
     <div class="mode-label">
       <span class="mode-icon" aria-hidden="true">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="2" />
+          <path
+            d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14" />
         </svg>
       </span>
       <span>โหมดวิเคราะห์ภาพถ่ายดาวเทียม:</span>
     </div>
     <div class="mode-buttons">
-      <button type="button" class="mode-btn" [class.active]="viewMode() === 'standard'" (click)="setViewMode('standard')">
+      <button type="button" class="mode-btn" [class.active]="viewMode() === 'standard'"
+        (click)="setViewMode('standard')">
         สถานะแปลงทั่วไป
       </button>
       <button type="button" class="mode-btn ndvi" [class.active]="viewMode() === 'ndvi'" (click)="setViewMode('ndvi')">
         สุขภาพอ้อย (Sentinel-2 NDVI)
       </button>
-      <button type="button" class="mode-btn water" [class.active]="viewMode() === 'water'" (click)="setViewMode('water')">
+      <button type="button" class="mode-btn water" [class.active]="viewMode() === 'water'"
+        (click)="setViewMode('water')">
         ความชื้นแปลง / จุดเสี่ยงแล้ง
+      </button>
+      <button type="button" class="mode-btn sat-refresh-btn" [class.is-done]="satRefreshDone()"
+        [class.is-loading]="isRefreshingSatellite()" (click)="refreshSatellite(true)"
+        [disabled]="isRefreshingSatellite() || isLoadingTelemetry()"
+        title="ดึงภาพดาวเทียมและความชื้นล่าสุดทันที (อัปเดตอัตโนมัติทุก 5 นาที)">
+        <span class="sat-live-dot" aria-hidden="true"></span>
+        <svg *ngIf="!satRefreshDone()" class="sat-icon" [class.sat-spin]="isRefreshingSatellite()" width="15"
+          height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"
+          stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+          <path d="M3 3v5h5" />
+          <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+          <path d="M16 16h5v5" />
+        </svg>
+        <svg *ngIf="satRefreshDone()" class="sat-icon" width="15" height="15" viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="20 6 9 17 4 12" />
+        </svg>
+        <span>{{ isRefreshingSatellite() ? 'Updating...' : (satRefreshDone() ? 'Updated' : 'Update') }}</span>
       </button>
     </div>
   </div>
@@ -104,7 +130,12 @@
     <div class="legend-items" *ngIf="viewMode() === 'standard'">
       <span class="legend-entry"><span class="legend-dot normal"></span> แปลงปกติ</span>
       <span class="legend-entry"><span class="legend-dot abnormal"></span> แปลงผิดปกติ / ได้รับผลกระทบ</span>
-      <span class="legend-size-hint">ขนาดจุด ∝ พื้นที่แปลง (ไร่)</span>
+      <span class="legend-size-hint" *ngIf="latestLayerMeta()?.checkedAt; else defaultStdHint">
+        🛰️ ดึงภาพดาวเทียมล่าสุดเมื่อ {{ formatThaiDateTime(latestLayerMeta()?.checkedAt) }} (เวลาไทย)
+      </span>
+      <ng-template #defaultStdHint>
+        <span class="legend-size-hint">ขนาดจุด ∝ พื้นที่แปลง (ไร่)</span>
+      </ng-template>
     </div>
 
     <!-- NDVI Legend -->
@@ -115,7 +146,8 @@
       <span class="legend-entry"><span class="legend-dot ndvi-critical"></span> วิกฤต/ดินโล่ง (&lt;0.30)</span>
       <span class="legend-size-hint" *ngIf="isLoadingTelemetry()">กำลังดึงค่าจริงจากดาวเทียม Sentinel-2...</span>
       <span class="legend-size-hint" *ngIf="!isLoadingTelemetry() && telemetryMeta()?.satelliteDate">
-        ค่าจริง {{ telemetryMeta()?.satellitePlatform || 'Sentinel-2' }} ถ่ายเมื่อ {{ formatThaiDate(telemetryMeta()?.satelliteDate) }} (คลิกแปลงใดก็ได้เพื่อดูค่าจริง)
+        ค่าจริง {{ telemetryMeta()?.satellitePlatform || 'Sentinel-2' }} · ดึงข้อมูลล่าสุด {{
+        formatThaiDateTime(telemetryMeta()?.fetchedAt || latestLayerMeta()?.checkedAt) }} (เวลาไทย)
       </span>
       <span class="legend-size-hint" *ngIf="!isLoadingTelemetry() && !telemetryMeta()?.satelliteDate">
         ข้อมูลจริงดาวเทียม ESA Sentinel-2 L2A (คลิกแปลงเพื่อดึงค่าจริง)

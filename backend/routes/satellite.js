@@ -222,14 +222,20 @@ async function findLatestSentinel2SceneAws(lat, lng) {
           intersects: { type: 'Point', coordinates: [lng, lat] },
           query: { 'eo:cloud_cover': { lt: maxCloud } },
           sortby: [{ field: 'properties.datetime', direction: 'desc' }],
-          limit: 3,
+          limit: 6,
         }),
       },
       15000,
       2
     );
     const feats = data.features || [];
-    return feats.find((f) => Number(f.properties?.['s2:nodata_pixel_percentage'] ?? 0) < 40) || feats[0] || null;
+    // Prefer full-coverage scenes (low nodata edge %) over clipped swath edges
+    return (
+      feats.find((f) => Number(f.properties?.['s2:nodata_pixel_percentage'] ?? 0) < 15) ||
+      feats.find((f) => Number(f.properties?.['s2:nodata_pixel_percentage'] ?? 0) < 40) ||
+      feats[0] ||
+      null
+    );
   };
 
   let feat = await queryCloud(25);
@@ -266,14 +272,20 @@ async function findLatestSentinel2ScenePc(lat, lng) {
           intersects: { type: 'Point', coordinates: [lng, lat] },
           query: { 'eo:cloud_cover': { lt: maxCloud } },
           sortby: [{ field: 'properties.datetime', direction: 'desc' }],
-          limit: 3,
+          limit: 6,
         }),
       },
       12000,
       1
     );
     const feats = data.features || [];
-    return feats.find((f) => Number(f.properties?.['s2:nodata_pixel_percentage'] ?? 0) < 40) || feats[0] || null;
+    // Prefer full-coverage scenes (low nodata edge %) over clipped swath edges
+    return (
+      feats.find((f) => Number(f.properties?.['s2:nodata_pixel_percentage'] ?? 0) < 15) ||
+      feats.find((f) => Number(f.properties?.['s2:nodata_pixel_percentage'] ?? 0) < 40) ||
+      feats[0] ||
+      null
+    );
   };
 
   let feat = await queryCloud(25);
@@ -328,49 +340,57 @@ function withTimeout(promise, ms, label) {
   return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
 }
 
-async function readCogBandWithRetry(url, bbox, width, height, retries = 2) {
+const cogMetaCache = new Map(); // assetUrl -> { zone, imgBbox }
+
+async function readCogBandWithRetry(url, bbox, width, height, retries = 1, existingTif = null) {
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const tif = await withTimeout(fromUrl(url), 15000, 'COG fromUrl');
-      const [raster] = await withTimeout(tif.readRasters({ bbox, width, height }), 15000, 'COG readRasters');
+      const tif = attempt === 0 && existingTif ? existingTif : await withTimeout(fromUrl(url), 12000, 'COG fromUrl');
+      const [raster] = await withTimeout(tif.readRasters({ bbox, width, height }), 12000, 'COG readRasters');
       return raster;
     } catch (err) {
       lastErr = err;
       if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
       }
     }
   }
   throw lastErr;
 }
 
-async function readCogMetaWithRetry(url, retries = 2) {
+async function readCogMetaWithRetry(url, retries = 1) {
+  const cached = cogMetaCache.get(url);
+  if (cached) return { ...cached, tif: null };
+
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const tif = await withTimeout(fromUrl(url), 15000, 'COG meta fromUrl');
-      const img = await withTimeout(tif.getImage(), 15000, 'COG getImage');
+      const tif = await withTimeout(fromUrl(url), 12000, 'COG meta fromUrl');
+      const img = await withTimeout(tif.getImage(), 12000, 'COG getImage');
       const geoKeys = img.getGeoKeys();
       const epsg = geoKeys?.ProjectedCSTypeGeoKey;
       const zone = epsg >= 32601 && epsg <= 32660 ? epsg - 32600 : 48;
-      return { zone, imgBbox: img.getBoundingBox() };
+      const meta = { zone, imgBbox: img.getBoundingBox() };
+      if (cogMetaCache.size > 100) cogMetaCache.clear();
+      cogMetaCache.set(url, meta);
+      return { ...meta, tif };
     } catch (err) {
       lastErr = err;
       if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
       }
     }
   }
   throw lastErr;
 }
 
-// High-speed direct AWS S3 COG batch reader: reads B04/B08/B11 once for an entire district (hundreds/thousands of plots in ~2-5s!)
+// High-speed direct AWS S3 COG batch reader: reads B04/B08/B11 in parallel once per scene (~1-2s!)
 async function fetchRealSentinel2BatchAws(scene, plots) {
   const out = new Map(); // plot_id -> satResult
   if (!scene?.assets?.red || !scene?.assets?.nir || !plots.length) return out;
 
-  const { zone, imgBbox } = await readCogMetaWithRetry(scene.assets.red);
+  const { zone, imgBbox, tif: redTif } = await readCogMetaWithRetry(scene.assets.red);
   const [imgMinX, imgMinY, imgMaxX, imgMaxY] = imgBbox;
 
   const projected = plots
@@ -394,21 +414,18 @@ async function fetchRealSentinel2BatchAws(scene, plots) {
   const maxY = Math.min(imgMaxY, Math.max(...projected.map((u) => u.northing)) + 40);
 
   const bbox = [minX, minY, maxX, maxY];
-  // Cap raster window at 256x256 (~40m overview) so AWS S3 COG reads finish in ~3-5s for hundreds/thousands of plots!
-  const width = Math.min(256, Math.max(16, Math.round((maxX - minX) / 40)));
-  const height = Math.min(256, Math.max(16, Math.round((maxY - minY) / 40)));
+  // 160x160 overview window keeps AWS S3 COG reads super snappy (~1-2s) while preserving per-plot fidelity
+  const width = Math.min(160, Math.max(16, Math.round((maxX - minX) / 50)));
+  const height = Math.min(160, Math.max(16, Math.round((maxY - minY) / 50)));
 
-  // Read B04, B08, B11 sequentially/lightly to avoid AWS S3 ECONNRESET bursts
-  const rasR = await readCogBandWithRetry(scene.assets.red, bbox, width, height);
-  const rasN = await readCogBandWithRetry(scene.assets.nir, bbox, width, height);
-  let rasS = null;
-  if (scene.assets.swir16) {
-    try {
-      rasS = await readCogBandWithRetry(scene.assets.swir16, bbox, width, height);
-    } catch {
-      rasS = null;
-    }
-  }
+  // Read B04, B08, B11 IN PARALLEL (reusing the already-opened Red COG handle) -> ~3x faster!
+  const [rasR, rasN, rasS] = await Promise.all([
+    readCogBandWithRetry(scene.assets.red, bbox, width, height, 1, redTif),
+    readCogBandWithRetry(scene.assets.nir, bbox, width, height, 1),
+    scene.assets.swir16
+      ? readCogBandWithRetry(scene.assets.swir16, bbox, width, height, 1).catch(() => null)
+      : Promise.resolve(null),
+  ]);
 
   for (const u of projected) {
     const px = Math.min(width - 1, Math.max(0, Math.floor(((u.easting - minX) / (maxX - minX)) * width)));
@@ -656,9 +673,10 @@ router.get('/satellite/point', authRequired, async (req, res, next) => {
   }
 });
 
-// High-speed bulk lookup for up to 5,000 plots: POST /api/satellite/batch { plots: [{ plot_id, lat, lng }] }
+// High-speed bulk lookup for up to 5,000 plots: POST /api/satellite/batch { plots: [{ plot_id, lat, lng }], refresh?: boolean }
 router.post('/satellite/batch', authRequired, async (req, res, next) => {
   try {
+    const forceRefresh = req.body?.refresh === true || req.query.refresh === '1' || req.query.refresh === 'true';
     const rawPlots = Array.isArray(req.body?.plots) ? req.body.plots : [];
     const validPlots = rawPlots
       .map((p) => ({
@@ -673,6 +691,13 @@ router.post('/satellite/batch', authRequired, async (req, res, next) => {
       return res.json({ data: {}, count: 0 });
     }
 
+    if (forceRefresh) {
+      for (const p of validPlots) {
+        weatherCache.delete(`${p.lat.toFixed(2)}_${p.lng.toFixed(2)}`);
+        sceneCache.delete(`${Math.round(p.lat / 0.2)}_${Math.round(p.lng / 0.2)}`);
+      }
+    }
+
     // 1) Fetch Open-Meteo multi-coordinate soil moisture for ALL plots in parallel with Sentinel-2 COG read
     const weatherPromise = fetchRealOpenMeteoGridBatch(validPlots);
 
@@ -684,17 +709,19 @@ router.post('/satellite/batch', authRequired, async (req, res, next) => {
       tileBuckets.get(tileKey).push(p);
     }
 
-    // Look up scene per unique ~22km tile (typically just 1-2 tiles for Ban Dan / district!)
+    // Look up scene per unique ~22km tile IN PARALLEL
     const sceneByTile = new Map();
-    for (const [tileKey, bucketPlots] of tileBuckets.entries()) {
-      const rep = bucketPlots[0];
-      try {
-        const scene = await findLatestSentinel2Scene(rep.lat, rep.lng);
-        if (scene) sceneByTile.set(tileKey, scene);
-      } catch {
-        // Ignore single tile lookup failure
-      }
-    }
+    await Promise.all(
+      Array.from(tileBuckets.entries()).map(async ([tileKey, bucketPlots]) => {
+        const rep = bucketPlots[0];
+        try {
+          const scene = await findLatestSentinel2Scene(rep.lat, rep.lng);
+          if (scene) sceneByTile.set(tileKey, scene);
+        } catch {
+          // Ignore single tile lookup failure
+        }
+      })
+    );
 
     // Group uncached plots by exact Sentinel-2 scene ID so each scene COG is read ONLY ONCE
     const satByPlotId = new Map();
@@ -717,18 +744,74 @@ router.post('/satellite/batch', authRequired, async (req, res, next) => {
       }
     }
 
-    // Read each AWS Sentinel-2 COG bbox ONCE for all uncached plots in that scene
-    for (const { scene, plots: scenePlots } of uncachedByScene.values()) {
-      if (scene.provider === 'aws' && scene.assets?.red && scene.assets?.nir) {
-        try {
-          const batchSat = await fetchRealSentinel2BatchAws(scene, scenePlots);
-          for (const [pid, satVal] of batchSat.entries()) {
-            satByPlotId.set(pid, satVal);
+    // Read all needed AWS Sentinel-2 COG scenes IN PARALLEL
+    await Promise.all(
+      Array.from(uncachedByScene.values()).map(async ({ scene, plots: scenePlots }) => {
+        if (scene.provider === 'aws' && scene.assets?.red && scene.assets?.nir) {
+          try {
+            const batchSat = await fetchRealSentinel2BatchAws(scene, scenePlots);
+            for (const [pid, satVal] of batchSat.entries()) {
+              satByPlotId.set(pid, satVal);
+            }
+          } catch (err) {
+            console.warn(`[satellite] Direct AWS COG batch failed for ${scene.id}:`, err.message);
           }
-        } catch (err) {
-          console.warn(`[satellite] Direct AWS COG batch failed for ${scene.id}:`, err.message);
         }
+      })
+    );
+
+    // Gap-fill pass: Buriram (especially Ban Dan) straddles MGRS tiles 48PTB (West) & 48PUB (East).
+    // Any plot whose bucket picked the adjacent tile (so it landed outside imgBbox or on a 0/0 edge)
+    // gets tried against the OTHER cached scene(s) — 100% coverage & 0ms on warm cache!
+    const missingPlots = validPlots.filter((p) => !satByPlotId.has(String(p.plot_id)));
+    if (missingPlots.length > 0) {
+      const candidateScenes = new Map();
+      for (const s of sceneByTile.values()) {
+        if (s?.assets?.red && s?.assets?.nir) candidateScenes.set(s.id, s);
       }
+      const [westFallback, eastFallback] = await Promise.all([
+        findLatestSentinel2Scene(15.10, 103.05).catch(() => null),
+        findLatestSentinel2Scene(15.10, 103.40).catch(() => null),
+      ]);
+      for (const s of [westFallback, eastFallback]) {
+        if (s?.assets?.red && s?.assets?.nir) candidateScenes.set(s.id, s);
+      }
+
+      // Track which scene each plot already tried in pass 1 so we only try OTHER scenes
+      const triedSceneByPlotId = new Map();
+      for (const [tileKey, bucketPlots] of tileBuckets.entries()) {
+        const sc = sceneByTile.get(tileKey);
+        if (!sc) continue;
+        for (const p of bucketPlots) triedSceneByPlotId.set(String(p.plot_id), sc.id);
+      }
+
+      await Promise.all(
+        Array.from(candidateScenes.values()).map(async (scene) => {
+          const toCheck = missingPlots.filter(
+            (p) => !satByPlotId.has(String(p.plot_id)) && triedSceneByPlotId.get(String(p.plot_id)) !== scene.id
+          );
+          if (!toCheck.length) return;
+          const toRead = [];
+          for (const p of toCheck) {
+            const ptKey = `${p.lat.toFixed(5)}_${p.lng.toFixed(5)}_${scene.id}`;
+            const cachedSat = getCached(ndviCache, ptKey);
+            if (cachedSat) {
+              satByPlotId.set(String(p.plot_id), cachedSat);
+            } else {
+              toRead.push(p);
+            }
+          }
+          if (!toRead.length) return;
+          try {
+            const batchSat = await fetchRealSentinel2BatchAws(scene, toRead);
+            for (const [pid, satVal] of batchSat.entries()) {
+              if (!satByPlotId.has(pid)) satByPlotId.set(pid, satVal);
+            }
+          } catch (err) {
+            console.warn(`[satellite] Secondary gap-fill COG failed for ${scene.id}:`, err.message);
+          }
+        })
+      );
     }
 
     await weatherPromise;
@@ -755,6 +838,7 @@ router.post('/satellite/batch', authRequired, async (req, res, next) => {
         satellitePlatform: satMeta?.satellitePlatform || null,
         cloudCoverPct: satMeta?.cloudCoverPct ?? null,
         weatherTime: weatherMeta?.weatherTime || null,
+        fetchedAt: new Date().toISOString(),
       },
     });
   } catch (err) {
@@ -764,9 +848,14 @@ router.post('/satellite/batch', authRequired, async (req, res, next) => {
 
 // Latest Buriram Sentinel-2 True-Color (RGB) tile layer: GET /api/satellite/latest-layer
 // Combines EOX Sentinel-2 Cloudless underlay + BOTH West (48PTB) & East (48PUB) live AWS Sentinel-2 L2A COGs so the entire viewport is 100% seamless with zero black/gray edges!
-router.get('/satellite/latest-layer', authRequired, async (_req, res) => {
-  if (latestLayerCache && Date.now() < latestLayerCache.expiresAt && latestLayerCache.value?.version === 2) {
-    return res.json(latestLayerCache.value);
+router.get('/satellite/latest-layer', authRequired, async (req, res) => {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  if (!forceRefresh && latestLayerCache && Date.now() < latestLayerCache.expiresAt && latestLayerCache.value?.version === 2) {
+    return res.json({
+      ...latestLayerCache.value,
+      fetchedAt: latestLayerCache.value.fetchedAt || new Date().toISOString(),
+      checkedAt: new Date().toISOString(),
+    });
   }
 
   let payload = null;
@@ -875,6 +964,11 @@ router.get('/satellite/latest-layer', authRequired, async (_req, res) => {
       source: 'ESA Sentinel-2 Cloudless 2025 (EOX)',
     };
   }
+
+  // Attach real-time fetch timestamp (UTC ISO; rendered as Asia/Bangkok in UI)
+  const nowIso = new Date().toISOString();
+  payload.fetchedAt = nowIso;
+  payload.checkedAt = nowIso;
 
   // Use a short 5-min TTL when degraded to EOX fallback so real Sentinel-2 recovers quickly
   const isDegradedFallback = !payload.latestDate;

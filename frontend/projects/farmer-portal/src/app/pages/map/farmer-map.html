@@ -37,6 +37,27 @@
       >
         ความชื้นแปลง / จุดเสี่ยงแล้ง
       </button>
+      <button
+        type="button"
+        class="mode-btn sat-refresh-btn"
+        [class.is-done]="satRefreshDone()"
+        [class.is-loading]="isRefreshingSatellite()"
+        (click)="refreshSatellite(true)"
+        [disabled]="isRefreshingSatellite() || isLoadingTelemetry()"
+        title="ดึงภาพดาวเทียมและความชื้นล่าสุดทันที (อัปเดตอัตโนมัติทุก 5 นาที)"
+      >
+        <span class="sat-live-dot" aria-hidden="true"></span>
+        <svg *ngIf="!satRefreshDone()" class="sat-icon" [class.sat-spin]="isRefreshingSatellite()" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+          <path d="M3 3v5h5"/>
+          <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+          <path d="M16 16h5v5"/>
+        </svg>
+        <svg *ngIf="satRefreshDone()" class="sat-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="20 6 9 17 4 12"/>
+        </svg>
+        <span>{{ isRefreshingSatellite() ? 'Updating...' : (satRefreshDone() ? 'Updated' : 'Update') }}</span>
+      </button>
     </div>
   </div>
 
@@ -58,7 +79,12 @@
     <div class="legend-items" *ngIf="viewMode() === 'standard'">
       <span class="legend-entry"><span class="legend-dot normal"></span> แปลงปกติ</span>
       <span class="legend-entry"><span class="legend-dot abnormal"></span> แปลงผิดปกติ / ได้รับผลกระทบ</span>
-      <span class="legend-hint">ขนาดจุด ∝ พื้นที่แปลง (ไร่)</span>
+      <span class="legend-hint" *ngIf="latestLayerMeta()?.checkedAt; else defaultFarmerStdHint">
+        🛰️ ดึงภาพดาวเทียมล่าสุดเมื่อ {{ formatThaiDateTime(latestLayerMeta()?.checkedAt) }} (เวลาไทย)
+      </span>
+      <ng-template #defaultFarmerStdHint>
+        <span class="legend-hint">ขนาดจุด ∝ พื้นที่แปลง (ไร่)</span>
+      </ng-template>
     </div>
 
     <div class="legend-items" *ngIf="viewMode() === 'ndvi'">
@@ -68,7 +94,7 @@
       <span class="legend-entry"><span class="legend-dot ndvi-critical"></span> วิกฤต/ดินโล่ง (&lt;0.30)</span>
       <span class="legend-hint" *ngIf="isLoadingTelemetry()">กำลังดึงค่าจริงจากดาวเทียม Sentinel-2...</span>
       <span class="legend-hint" *ngIf="!isLoadingTelemetry() && telemetryMeta()?.satelliteDate">
-        ค่าจริง {{ telemetryMeta()?.satellitePlatform || 'Sentinel-2' }} ถ่ายเมื่อ {{ formatThaiDate(telemetryMeta()?.satelliteDate) }} (เมฆ {{ telemetryMeta()?.cloudCoverPct ?? '-' }}%)
+        ค่าจริง {{ telemetryMeta()?.satellitePlatform || 'Sentinel-2' }} · ดึงข้อมูลล่าสุด {{ formatThaiDateTime(telemetryMeta()?.fetchedAt || latestLayerMeta()?.checkedAt) }} (เมฆ {{ telemetryMeta()?.cloudCoverPct ?? '-' }}%)
       </span>
       <span class="legend-hint" *ngIf="!isLoadingTelemetry() && !telemetryMeta()?.satelliteDate">
         ข้อมูลจริงดาวเทียม ESA Sentinel-2 L2A (รอบโคจรทุก 5 วัน)
