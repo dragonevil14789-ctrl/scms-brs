@@ -1,8 +1,9 @@
-import { Component, OnInit, signal, inject } from '@angular/core';
+import { Component, OnInit, OnDestroy, signal, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink, ActivatedRoute } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
+import { Subscription } from 'rxjs';
 import { FarmerService } from '../../services/api/farmer.service';
 import { ConfirmDialogService } from '../../core/services/confirm-dialog.service';
 import { CitizenRegistrationResponse, FarmerListItem, FarmerOverview } from '../../models/api.models';
@@ -14,10 +15,11 @@ import { CitizenRegistrationResponse, FarmerListItem, FarmerOverview } from '../
   templateUrl: './farmers.html',
   standalone: true,
 })
-export class Farmers implements OnInit {
+export class Farmers implements OnInit, OnDestroy {
   private farmerService = inject(FarmerService);
   private route = inject(ActivatedRoute);
   private confirmDialog = inject(ConfirmDialogService);
+  private queryParamSub?: Subscription;
 
   readonly pageSize = 15;
   farmers = signal<FarmerListItem[]>([]);
@@ -53,18 +55,26 @@ export class Farmers implements OnInit {
   citizenError = signal<string | null>(null);
   citizenSuccess = signal<CitizenRegistrationResponse | null>(null);
 
-  async ngOnInit() {
-    this.route.queryParamMap.subscribe(params => {
+  ngOnInit() {
+    this.queryParamSub = this.route.queryParamMap.subscribe(params => {
       const q = params.get('q');
       const zone = params.get('zone');
       const district = params.get('district');
       const subdistrict = params.get('subdistrict');
-      if (q) this.search = q;
-      if (zone) this.selectedZone = zone;
-      if (district) this.selectedDistrict = district;
-      if (subdistrict) this.selectedSubdistrict = subdistrict;
+      this.search = q ?? '';
+      this.selectedZone = zone ?? '';
+      this.selectedDistrict = district ?? '';
+      this.selectedSubdistrict = subdistrict ?? '';
+      void Promise.all([this.fetchFilters(), this.fetchFarmers(true)]);
     });
-    await Promise.all([this.fetchFilters(), this.fetchFarmers()]);
+  }
+
+  ngOnDestroy() {
+    this.queryParamSub?.unsubscribe();
+    if (this.refreshDoneTimer) {
+      clearTimeout(this.refreshDoneTimer);
+      this.refreshDoneTimer = null;
+    }
   }
 
   async refreshAll() {
@@ -133,7 +143,7 @@ export class Farmers implements OnInit {
         district: this.selectedDistrict || undefined,
         subdistrict: this.selectedSubdistrict || undefined,
       });
-      if (!this.selectedZone) this.zones.set(data.zones || []);
+      this.zones.set(data.zones || []);
       this.districts.set(data.districts || []);
       this.subdistricts.set(data.subdistricts || []);
       this.caneTypes.set(data.caneTypes || []);

@@ -3,9 +3,9 @@ const { poolPromise } = require('../db');
 const { asyncHandler } = require('../utils/asyncHandler');
 const { AppError } = require('../middleware/errorHandler');
 const { authRequired } = require('../middleware/authRequired');
-const { BURIRAM_PROVINCE } = require('../middleware/requireRole');
+const { requireRole, BURIRAM_PROVINCE } = require('../middleware/requireRole');
 const { ensureRequisitionSchema, userMatchesZone } = require('../utils/requisitionSchema');
-const { sendRequisitionAlertEmails } = require('../utils/mailer');
+const { isSmtpConfigured, sendRequisitionAlertEmails } = require('../utils/mailer');
 
 const router = express.Router();
 
@@ -18,15 +18,16 @@ function parseAmount(raw) {
   return Math.round(n * 100) / 100;
 }
 
-function sanitizeItems(rawItems) {
+function sanitizeItems(rawItems, { allowAmount = true } = {}) {
   if (!Array.isArray(rawItems)) return [];
   return rawItems
+    .slice(0, 100)
     .map((it) => ({
       name: String(it?.name || '').trim().slice(0, 160),
       qty: String(it?.qty ?? '').trim().slice(0, 60),
       unit: String(it?.unit || '').trim().slice(0, 40),
       note: String(it?.note || '').trim().slice(0, 200),
-      amount: parseAmount(it?.amount),
+      amount: allowAmount ? parseAmount(it?.amount) : null,
     }))
     .filter((it) => it.name.length > 0);
 }
@@ -50,7 +51,8 @@ router.post('/requisitions', authRequired, asyncHandler(async (req, res) => {
   const { plotId, assessmentId, items, farmerNote, isUrgent } = req.body || {};
   const parsedPlotId = Number.parseInt(plotId, 10);
   const parsedAssessmentId = assessmentId ? Number.parseInt(assessmentId, 10) : null;
-  const cleanItems = sanitizeItems(items);
+  // Farmers cannot set approved amounts; staff assign pricing on review/pricing endpoints
+  const cleanItems = sanitizeItems(items, { allowAmount: false });
 
   if (!Number.isInteger(parsedPlotId)) {
     throw new AppError('กรุณาระบุแปลงอ้อยที่ต้องการขอเบิก', 400);
@@ -64,12 +66,13 @@ router.post('/requisitions', authRequired, asyncHandler(async (req, res) => {
 
   const plotRes = await pool.request()
     .input('plotId', parsedPlotId)
+    .input('buriram', BURIRAM_PROVINCE)
     .query(`
       SELECT p.PlotID, p.PlotCode, p.AreaRai, p.Subdistrict, p.District, p.FarmerID,
              f.FullName AS FarmerName, f.QuotaCode, f.ZoneCode
       FROM FARM_PLOTS p
       JOIN FARMERS f ON f.FarmerID = p.FarmerID
-      WHERE p.PlotID = @plotId
+      WHERE p.PlotID = @plotId AND p.Province = @buriram
     `);
 
   if (!plotRes.recordset.length) {
@@ -81,17 +84,19 @@ router.post('/requisitions', authRequired, asyncHandler(async (req, res) => {
     throw new AppError('คุณสามารถส่งคำขอได้เฉพาะแปลงของตนเองเท่านั้น', 403);
   }
 
-  // Optional suitability info for the email summary
+  // Optional suitability info for the email summary — must belong to the same plot
   let suitabilityLevel = null;
   let totalScore = null;
   if (Number.isInteger(parsedAssessmentId)) {
     const saRes = await pool.request()
       .input('aid', parsedAssessmentId)
-      .query('SELECT SuitabilityLevel, TotalScore FROM SUITABILITY_ASSESSMENTS WHERE AssessmentID = @aid');
-    if (saRes.recordset.length) {
-      suitabilityLevel = saRes.recordset[0].SuitabilityLevel;
-      totalScore = saRes.recordset[0].TotalScore;
+      .input('plotId', plot.PlotID)
+      .query('SELECT SuitabilityLevel, TotalScore FROM SUITABILITY_ASSESSMENTS WHERE AssessmentID = @aid AND PlotID = @plotId');
+    if (!saRes.recordset.length) {
+      throw new AppError('ไม่พบผลประเมินดินที่ตรงกับแปลงอ้อยนี้', 400);
     }
+    suitabilityLevel = saRes.recordset[0].SuitabilityLevel;
+    totalScore = saRes.recordset[0].TotalScore;
   }
 
   const urgentFlag = Boolean(isUrgent);
@@ -116,7 +121,7 @@ router.post('/requisitions', authRequired, asyncHandler(async (req, res) => {
       OUTPUT INSERTED.RequisitionID
       VALUES (
         @assessmentId, @plotId, @farmerId, @zoneCode, @subdistrict, @district,
-        @itemsJson, @farmerNote, @isUrgent, 'PENDING', SYSDATETIME(), SYSDATETIME()
+        @itemsJson, @farmerNote, @isUrgent, 'PENDING', SYSUTCDATETIME(), SYSUTCDATETIME()
       )
     `);
 
@@ -140,19 +145,23 @@ router.post('/requisitions', authRequired, asyncHandler(async (req, res) => {
   const notifTitle = `คำขอเบิกปุ๋ย · โซน ${plot.ZoneCode || '-'}`;
   const notifMsg = `${plot.FarmerName} (โควตา ${plot.QuotaCode || '-'})`;
 
-  // Insert in-app bell notification per matched admin
-  for (const admin of zoneMatchedAdmins) {
-    await pool.request()
-      .input('targetUserId', Number(admin.UserID))
+  // Batch-insert in-app bell notifications for all matched admins in 1 SQL round-trip
+  if (zoneMatchedAdmins.length > 0) {
+    const notifReq = pool.request()
       .input('reqId', requisitionId)
       .input('zoneCode', plot.ZoneCode || null)
       .input('title', notifTitle.slice(0, 200))
       .input('message', notifMsg.slice(0, 500))
-      .input('isUrgent', urgentFlag)
-      .query(`
-        INSERT INTO STAFF_NOTIFICATIONS (TargetUserID, RequisitionID, ZoneCode, Title, Message, IsUrgent, IsRead, CreatedAt)
-        VALUES (@targetUserId, @reqId, @zoneCode, @title, @message, @isUrgent, 0, SYSDATETIME())
-      `);
+      .input('isUrgent', urgentFlag);
+    const valuesClauses = zoneMatchedAdmins.map((admin, idx) => {
+      const paramName = `uid${idx}`;
+      notifReq.input(paramName, Number(admin.UserID));
+      return `(@${paramName}, @reqId, @zoneCode, @title, @message, @isUrgent, 0, SYSUTCDATETIME())`;
+    });
+    await notifReq.query(`
+      INSERT INTO STAFF_NOTIFICATIONS (TargetUserID, RequisitionID, ZoneCode, Title, Message, IsUrgent, IsRead, CreatedAt)
+      VALUES ${valuesClauses.join(', ')}
+    `);
   }
 
   // Send real emails only to matched admins who enabled ReceiveEmailAlerts (and match urgent-only preference)
@@ -163,31 +172,55 @@ router.post('/requisitions', authRequired, asyncHandler(async (req, res) => {
     return true;
   });
 
-  const emailResult = await sendRequisitionAlertEmails(emailTargets, {
-    requisitionId,
-    farmerName: plot.FarmerName,
-    quotaCode: plot.QuotaCode,
-    plotCode: plot.PlotCode,
-    areaRai: plot.AreaRai,
-    zoneCode: plot.ZoneCode,
-    subdistrict: plot.Subdistrict,
-    district: plot.District,
-    suitabilityLevel,
-    totalScore,
-    items: cleanItems,
-    farmerNote: cleanNote,
-    isUrgent: urgentFlag,
-  });
+  const initialEmailStatus = !emailTargets.length
+    ? 'NO_RECIPIENTS'
+    : (isSmtpConfigured() ? 'QUEUED' : 'SKIPPED_NO_SMTP');
 
   await pool.request()
     .input('id', requisitionId)
-    .input('emailStatus', emailResult.status)
-    .input('emailCount', emailResult.sentCount)
+    .input('emailStatus', initialEmailStatus)
+    .input('emailCount', 0)
     .query(`
       UPDATE MATERIAL_REQUISITIONS
       SET EmailDeliveryStatus = @emailStatus, EmailRecipientCount = @emailCount
       WHERE RequisitionID = @id
     `);
+
+  // Dispatch SMTP asynchronously so slow/unreachable mail servers never block the HTTP response
+  if (initialEmailStatus === 'QUEUED') {
+    const emailPayload = {
+      requisitionId,
+      farmerName: plot.FarmerName,
+      quotaCode: plot.QuotaCode,
+      plotCode: plot.PlotCode,
+      areaRai: plot.AreaRai,
+      zoneCode: plot.ZoneCode,
+      subdistrict: plot.Subdistrict,
+      district: plot.District,
+      suitabilityLevel,
+      totalScore,
+      items: cleanItems,
+      farmerNote: cleanNote,
+      isUrgent: urgentFlag,
+    };
+    setImmediate(async () => {
+      try {
+        const emailResult = await sendRequisitionAlertEmails(emailTargets, emailPayload);
+        const bgPool = await poolPromise;
+        await bgPool.request()
+          .input('id', requisitionId)
+          .input('emailStatus', emailResult.status)
+          .input('emailCount', emailResult.sentCount)
+          .query(`
+            UPDATE MATERIAL_REQUISITIONS
+            SET EmailDeliveryStatus = @emailStatus, EmailRecipientCount = @emailCount
+            WHERE RequisitionID = @id
+          `);
+      } catch (bgErr) {
+        console.error('[mailer] Background email dispatch error:', bgErr?.message || bgErr);
+      }
+    });
+  }
 
   res.status(201).json({
     RequisitionID: requisitionId,
@@ -200,8 +233,8 @@ router.post('/requisitions', authRequired, asyncHandler(async (req, res) => {
     IsUrgent: urgentFlag,
     Status: 'PENDING',
     NotifiedAdminCount: zoneMatchedAdmins.length,
-    EmailDeliveryStatus: emailResult.status,
-    EmailRecipientCount: emailResult.sentCount,
+    EmailDeliveryStatus: initialEmailStatus,
+    EmailRecipientCount: 0,
     EmailTargetCount: emailTargets.length,
   });
 }));
@@ -255,7 +288,9 @@ router.patch('/requisitions/:id', authRequired, asyncHandler(async (req, res) =>
   }
 
   const { items, farmerNote, isUrgent } = req.body || {};
-  const cleanItems = items !== undefined ? sanitizeItems(items) : parseItemsJson(existing.ItemsJson);
+  const cleanItems = items !== undefined
+    ? sanitizeItems(items, { allowAmount: false })
+    : parseItemsJson(existing.ItemsJson);
   if (cleanItems.length === 0) {
     throw new AppError('กรุณาระบุรายการปุ๋ยหรือวัสดุอย่างน้อย 1 รายการ', 400);
   }
@@ -270,7 +305,7 @@ router.patch('/requisitions/:id', authRequired, asyncHandler(async (req, res) =>
     .input('isUrgent', nextUrgent)
     .query(`
       UPDATE MATERIAL_REQUISITIONS
-      SET ItemsJson = @itemsJson, FarmerNote = @farmerNote, IsUrgent = @isUrgent, UpdatedAt = SYSDATETIME()
+      SET ItemsJson = @itemsJson, FarmerNote = @farmerNote, IsUrgent = @isUrgent, UpdatedAt = SYSUTCDATETIME()
       WHERE RequisitionID = @id
     `);
 
@@ -368,6 +403,21 @@ router.get('/requisitions', authRequired, asyncHandler(async (req, res) => {
     listReq.input('search', `%${search}%`);
   }
 
+  if (myZonesOnly && myAssignedZones) {
+    const assignedList = myAssignedZones
+      .split(',')
+      .map((z) => z.trim())
+      .filter(Boolean);
+    if (assignedList.length > 0) {
+      const zParams = assignedList.map((z, idx) => {
+        const pName = `myZone${idx}`;
+        listReq.input(pName, z);
+        return `@${pName}`;
+      });
+      whereParts.push(`(r.ZoneCode IS NULL OR r.ZoneCode IN (${zParams.join(', ')}))`);
+    }
+  }
+
   const [listRes, summaryRes, zonesRes] = await Promise.all([
     listReq.query(`
       SELECT TOP 200
@@ -450,22 +500,19 @@ router.get('/requisitions', authRequired, asyncHandler(async (req, res) => {
     `),
   ]);
 
-  let rows = (listRes.recordset || []).map((row) => {
-    const items = parseItemsJson(row.ItemsJson);
+  const rows = (listRes.recordset || []).map((row) => {
+    const { ItemsJson, ...rest } = row;
+    const items = parseItemsJson(ItemsJson);
     const expectedTons = Math.round((Number(row.ExpectedTons) || 0) * 10) / 10;
     const expectedRevenue = Math.round(expectedTons * CANE_PRICE_PER_TON);
     return {
-      ...row,
+      ...rest,
       TotalApprovedAmount: Number(row.TotalApprovedAmount || 0),
       ExpectedTons: expectedTons,
       ExpectedRevenue: expectedRevenue,
       Items: items,
     };
   });
-
-  if (myZonesOnly && myAssignedZones) {
-    rows = rows.filter((row) => userMatchesZone(myAssignedZones, row.ZoneCode));
-  }
 
   const s = summaryRes.recordset[0] || {};
   res.json({
@@ -728,8 +775,8 @@ router.patch('/requisitions/:id/review', authRequired, asyncHandler(async (req, 
           TotalApprovedAmount = @totalApprovedAmount,
           ReviewedByUserID = @reviewerId,
           ReviewedByName = @reviewerName,
-          ReviewedAt = SYSDATETIME(),
-          UpdatedAt = SYSDATETIME()
+          ReviewedAt = SYSUTCDATETIME(),
+          UpdatedAt = SYSUTCDATETIME()
       WHERE RequisitionID = @id;
 
       UPDATE STAFF_NOTIFICATIONS
@@ -779,7 +826,7 @@ router.patch('/requisitions/:id/pricing', authRequired, asyncHandler(async (req,
       UPDATE MATERIAL_REQUISITIONS
       SET ItemsJson = @itemsJson,
           TotalApprovedAmount = @totalApprovedAmount,
-          UpdatedAt = SYSDATETIME()
+          UpdatedAt = SYSUTCDATETIME()
       WHERE RequisitionID = @id
     `);
 
@@ -827,10 +874,10 @@ router.patch('/requisitions/:id/pickup', authRequired, asyncHandler(async (req, 
       .query(`
         UPDATE MATERIAL_REQUISITIONS
         SET Status = 'PICKED_UP',
-            PickedUpAt = SYSDATETIME(),
+            PickedUpAt = SYSUTCDATETIME(),
             PickedUpByUserID = @staffId,
             PickedUpByName = @staffName,
-            UpdatedAt = SYSDATETIME()
+            UpdatedAt = SYSUTCDATETIME()
         WHERE RequisitionID = @id
       `);
 
@@ -849,7 +896,7 @@ router.patch('/requisitions/:id/pickup', authRequired, asyncHandler(async (req, 
           PickedUpAt = NULL,
           PickedUpByUserID = NULL,
           PickedUpByName = NULL,
-          UpdatedAt = SYSDATETIME()
+          UpdatedAt = SYSUTCDATETIME()
       WHERE RequisitionID = @id
     `);
 
@@ -901,7 +948,7 @@ router.get('/notifications', authRequired, asyncHandler(async (req, res) => {
 }));
 
 // PATCH /api/notifications/:id/read -> Mark one notification as read
-router.patch('/notifications/:id/read', authRequired, asyncHandler(async (req, res) => {
+router.patch('/notifications/:id/read', authRequired, requireRole('ADMIN', 'MANAGER', 'STAFF'), asyncHandler(async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   if (!Number.isInteger(id)) throw new AppError('Invalid notification id', 400);
 
@@ -921,7 +968,7 @@ router.patch('/notifications/:id/read', authRequired, asyncHandler(async (req, r
 }));
 
 // POST /api/notifications/read-all -> Mark all notifications as read for current Admin
-router.post('/notifications/read-all', authRequired, asyncHandler(async (req, res) => {
+router.post('/notifications/read-all', authRequired, requireRole('ADMIN', 'MANAGER', 'STAFF'), asyncHandler(async (req, res) => {
   const pool = await poolPromise;
   await ensureRequisitionSchema(pool);
 

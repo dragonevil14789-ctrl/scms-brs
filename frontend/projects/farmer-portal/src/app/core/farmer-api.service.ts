@@ -43,7 +43,7 @@ export class FarmerApiService {
   }
 
   getLatestSoilTest(plotId: number): Promise<any | null> {
-    return firstValueFrom(this.http.get<any | null>(`${this.base}/plots/${plotId}/soil/latest`));
+    return firstValueFrom(this.http.get<any | null>(`${this.base}/plots/${plotId}/soil`));
   }
 
   calculateSuitability(payload: {

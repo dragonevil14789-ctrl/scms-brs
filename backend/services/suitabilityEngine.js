@@ -17,7 +17,15 @@ const { buildPlan } = require('../utils/soil/improve');
 const { DEFAULT_COST_CONFIG } = require('../utils/soil/costs');
 const { CLASS_INFO, VERDICT } = require('../utils/soil/criteria');
 
+const RULES_CACHE_TTL_MS = 10 * 60 * 1000;
+let cachedCriteria = null;
+let cachedCriteriaExpiresAt = 0;
+
 async function loadCriteriaFromRules(pool) {
+  if (cachedCriteria && cachedCriteriaExpiresAt > Date.now()) {
+    return cachedCriteria;
+  }
+
   const result = await pool.request().query(`
     SELECT Factor, Operator, MinValue, MaxValue, CategoricalValue, Score, Level, Recommendation, Priority
     FROM SUITABILITY_RULES
@@ -41,7 +49,9 @@ async function loadCriteriaFromRules(pool) {
     }
   }
 
-  return { NUMERIC, CATEGORICAL, rules };
+  cachedCriteria = { NUMERIC, CATEGORICAL, rules };
+  cachedCriteriaExpiresAt = Date.now() + RULES_CACHE_TTL_MS;
+  return cachedCriteria;
 }
 
 function findRule(rules, factorKey, level) {

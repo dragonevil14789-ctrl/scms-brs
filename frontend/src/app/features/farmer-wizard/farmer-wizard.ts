@@ -1,8 +1,9 @@
-import { Component, OnInit, signal, computed, inject } from '@angular/core';
+import { Component, OnInit, OnDestroy, signal, computed, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
+import { Subscription } from 'rxjs';
 import { FarmerService } from '../../services/api/farmer.service';
 import { SuitabilityService, StaffSuitabilityItem } from '../../services/api/suitability.service';
 import { SoilService, BuriramSoilSeries } from '../../services/api/soil.service';
@@ -22,13 +23,14 @@ interface WizardPlot extends FarmerWizardPlot {
   templateUrl: './farmer-wizard.html',
   styleUrls: ['./farmer-wizard.scss']
 })
-export class FarmerWizard implements OnInit {
+export class FarmerWizard implements OnInit, OnDestroy {
   private farmerService = inject(FarmerService);
   private suitabilityService = inject(SuitabilityService);
   private soilService = inject(SoilService);
   private requisitionService = inject(RequisitionService);
   private route = inject(ActivatedRoute);
   private confirmDialog = inject(ConfirmDialogService);
+  private queryParamSub?: Subscription;
 
   // Page Mode: Requisition Requests (default) & Soil Assessment Monitoring Center
   activeTab = signal<'requests' | 'monitoring'>('requests');
@@ -173,18 +175,34 @@ export class FarmerWizard implements OnInit {
   });
 
   ngOnInit() {
-    this.route.queryParamMap.subscribe((params) => {
+    this.queryParamSub = this.route.queryParamMap.subscribe((params) => {
       const tab = params.get('tab');
       const zone = params.get('zone');
-      if (tab === 'requests' || tab === 'monitoring') {
-        this.activeTab.set(tab);
+      const nextTab: 'requests' | 'monitoring' = tab === 'monitoring' ? 'monitoring' : 'requests';
+      this.activeTab.set(nextTab);
+      this.reqZone.set(zone || '');
+      if (nextTab === 'monitoring') {
+        this.loadStaffFeed();
+      } else {
+        this.loadRequisitions();
       }
-      if (zone) {
-        this.reqZone.set(zone);
-      }
-      this.loadRequisitions();
-      this.loadStaffFeed();
     });
+  }
+
+  ngOnDestroy() {
+    this.queryParamSub?.unsubscribe();
+    if (this.reqSearchTimer) {
+      clearTimeout(this.reqSearchTimer);
+      this.reqSearchTimer = null;
+    }
+    if (this.reqRefreshTimer) {
+      clearTimeout(this.reqRefreshTimer);
+      this.reqRefreshTimer = null;
+    }
+    if (this.feedRefreshTimer) {
+      clearTimeout(this.feedRefreshTimer);
+      this.feedRefreshTimer = null;
+    }
   }
 
   async loadRequisitions() {
@@ -399,6 +417,7 @@ export class FarmerWizard implements OnInit {
       });
       this.editingPriceReqId.set(null);
       delete this.draftPrices[req.RequisitionID];
+      window.dispatchEvent(new CustomEvent('scms:refresh-notifications'));
       await this.loadRequisitions();
     } catch (err: any) {
       await this.confirmDialog.alert(err?.error?.error || 'ไม่สามารถบันทึกยอดเงินได้', 'เกิดข้อผิดพลาด');
@@ -433,6 +452,7 @@ export class FarmerWizard implements OnInit {
         totalApprovedAmount: decision === 'APPROVED' ? total : 0,
       });
       delete this.draftPrices[req.RequisitionID];
+      window.dispatchEvent(new CustomEvent('scms:refresh-notifications'));
       await this.loadRequisitions();
     } catch (err: any) {
       await this.confirmDialog.alert(err?.error?.error || 'ไม่สามารถบันทึกผลการพิจารณาได้', 'เกิดข้อผิดพลาด');
@@ -455,6 +475,7 @@ export class FarmerWizard implements OnInit {
     this.deletingReqId.set(req.RequisitionID);
     try {
       await this.requisitionService.delete(req.RequisitionID);
+      window.dispatchEvent(new CustomEvent('scms:refresh-notifications'));
       await this.loadRequisitions();
     } catch {
       await this.confirmDialog.alert('ไม่สามารถลบคำขอได้', 'เกิดข้อผิดพลาด');
@@ -465,6 +486,7 @@ export class FarmerWizard implements OnInit {
 
   emailStatusLabel(req: StaffRequisition): string {
     if (req.EmailDeliveryStatus === 'SENT') return `ส่งอีเมลแจ้งเตือนแล้ว (${req.EmailRecipientCount} คน)`;
+    if (req.EmailDeliveryStatus === 'QUEUED') return 'กำลังส่งอีเมลแจ้งเตือน...';
     if (req.EmailDeliveryStatus === 'SKIPPED_NO_SMTP') return 'แจ้งเตือนกระดิ่งหน้าเว็บ (รอตั้งค่า SMTP)';
     if (req.EmailDeliveryStatus === 'NO_RECIPIENTS') return 'แจ้งเตือนกระดิ่งหน้าเว็บ (ไม่มีผู้รับเมลในโซนนี้)';
     if (req.EmailDeliveryStatus === 'FAILED') return 'ส่งอีเมลไม่สำเร็จ (แจ้งกระดิ่งแล้ว)';
@@ -525,12 +547,18 @@ export class FarmerWizard implements OnInit {
     if (!raw) return '-';
     const d = new Date(raw);
     if (Number.isNaN(d.getTime())) return '-';
-    const dd = String(d.getUTCDate()).padStart(2, '0');
-    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-    const beYear = d.getUTCFullYear() + 543;
-    const hh = String(d.getUTCHours()).padStart(2, '0');
-    const min = String(d.getUTCMinutes()).padStart(2, '0');
-    return `${dd}/${mm}/${beYear} ${hh}:${min} น.`;
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Bangkok',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(d);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+    const beYear = Number(get('year')) + 543;
+    return `${get('day')}/${get('month')}/${beYear} ${get('hour')}:${get('minute')} น.`;
   }
 
   getRequisitionSummary(item: StaffSuitabilityItem): string[] {
@@ -547,11 +575,11 @@ export class FarmerWizard implements OnInit {
       const tons = (area * 2).toLocaleString('th-TH', { maximumFractionDigits: 1 });
       tags.push(`ปุ๋ยคอก/ขี้เค้ก ${area > 0 ? tons + ' ตัน' : '2 ตัน/ไร่'}`);
     }
-    if (factors.has('p')) {
+    if (factors.has('phosphorus') || factors.has('p')) {
       const bags = Math.max(1, Math.ceil(area));
       tags.push(`ปุ๋ยรองพื้น (P) ${area > 0 ? bags + ' กระสอบ' : '50 กก./ไร่'}`);
     }
-    if (factors.has('k')) {
+    if (factors.has('potassium') || factors.has('k')) {
       const bags = Math.max(1, Math.ceil(area));
       tags.push(`ปุ๋ยเพิ่มความหวาน (K) ${area > 0 ? bags + ' กระสอบ' : '50 กก./ไร่'}`);
     }

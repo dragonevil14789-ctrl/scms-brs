@@ -57,6 +57,14 @@ router.get('/plots/map', authRequired, asyncHandler(async (req, res) => {
     request.input('caneType', caneType);
     filters.push('(st.TypeCode = @caneType OR st.TypeName = @caneType)');
   }
+  const minLat = Number(req.query.minLat);
+  const maxLat = Number(req.query.maxLat);
+  const minLng = Number(req.query.minLng);
+  const maxLng = Number(req.query.maxLng);
+  if (Number.isFinite(minLat) && Number.isFinite(maxLat) && Number.isFinite(minLng) && Number.isFinite(maxLng)) {
+    request.input('minLat', minLat).input('maxLat', maxLat).input('minLng', minLng).input('maxLng', maxLng);
+    filters.push('p.Latitude BETWEEN @minLat AND @maxLat AND p.Longitude BETWEEN @minLng AND @maxLng');
+  }
 
   const result = await request.query(`
     SELECT TOP (@limit)
@@ -67,7 +75,7 @@ router.get('/plots/map', authRequired, asyncHandler(async (req, res) => {
       f.FullName AS full_name, f.QuotaCode AS quota_code, f.ZoneCode AS zone_code, f.SectionCode AS section_code
     FROM FARM_PLOTS p
     JOIN FARMERS f ON f.FarmerID = p.FarmerID
-    OUTER APPLY (SELECT TOP 1 * FROM CULTIVATIONS c WHERE c.PlotID = p.PlotID ORDER BY c.SeasonYear DESC, c.CultivationID DESC) lc
+    OUTER APPLY (SELECT TOP 1 c.SugarcaneTypeID, c.VarietyID, c.SeasonYear, c.TargetTons FROM CULTIVATIONS c WHERE c.PlotID = p.PlotID ORDER BY c.SeasonYear DESC, c.CultivationID DESC) lc
     LEFT JOIN SUGARCANE_TYPES st ON st.SugarcaneTypeID = lc.SugarcaneTypeID
     LEFT JOIN SUGARCANE_VARIETIES v ON v.VarietyID = lc.VarietyID
     OUTER APPLY (SELECT TOP 1 ActualTons FROM YIELD_HISTORY yh WHERE yh.PlotID = p.PlotID ORDER BY yh.SeasonYear DESC, yh.YieldHistoryID DESC) y
@@ -172,14 +180,16 @@ router.get('/plots/:plot_id', authRequired, asyncHandler(async (req, res) => {
     `),
   ]);
 
-  // Recommendations belong to a suitability assessment, not directly to a
-  // plot — fetched for whichever assessment IDs this plot actually has.
+  // Recommendations belong to a suitability assessment — return only those for
+  // the latest assessment so Plot Detail never mixes stale historical recommendations.
   let recommendations = [];
   if (suitabilityRes.recordset.length) {
-    const assessmentIds = suitabilityRes.recordset.map((a) => a.AssessmentID);
-    const recRes = await pool.request().query(`
-      SELECT * FROM RECOMMENDATIONS WHERE SuitabilityAssessmentID IN (${assessmentIds.join(',')}) ORDER BY Priority
-    `);
+    const latestAssessmentId = Number(suitabilityRes.recordset[0].AssessmentID);
+    const recRes = await pool.request()
+      .input('assessmentId', latestAssessmentId)
+      .query(`
+        SELECT * FROM RECOMMENDATIONS WHERE SuitabilityAssessmentID = @assessmentId ORDER BY Priority
+      `);
     recommendations = recRes.recordset;
   }
 

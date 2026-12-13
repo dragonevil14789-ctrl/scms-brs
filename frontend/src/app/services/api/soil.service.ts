@@ -9,7 +9,8 @@ export interface BuriramSoilSeries {
   seriesName: string;
   soilGroup: string;
   texture: string;
-  commonDistricts: string[];
+  matchKeywords: string[];
+  commonDistricts?: string[];
   description: string;
   defaults: {
     ph_value: number;

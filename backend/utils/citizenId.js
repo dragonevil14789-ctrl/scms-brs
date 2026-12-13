@@ -67,24 +67,30 @@ function formatCitizenId(citizenId) {
  * Ensures dbo.FARMERS.CitizenID column and filtered unique index exist
  * without throwing on repeated startups.
  */
-let schemaEnsured = false;
-async function ensureCitizenIdSchema(pool) {
-  if (schemaEnsured) return;
-  await pool.request().query(`
-    IF COL_LENGTH('dbo.FARMERS', 'CitizenID') IS NULL
-      ALTER TABLE dbo.FARMERS ADD CitizenID NVARCHAR(13) NULL;
-  `);
-  await pool.request().query(`
-    IF NOT EXISTS (
-      SELECT 1 FROM sys.indexes
-      WHERE name = 'UX_FARMERS_CitizenID'
-        AND object_id = OBJECT_ID('dbo.FARMERS')
-    )
-    CREATE UNIQUE NONCLUSTERED INDEX UX_FARMERS_CitizenID
-      ON dbo.FARMERS (CitizenID)
-      WHERE CitizenID IS NOT NULL;
-  `);
-  schemaEnsured = true;
+let schemaPromise = null;
+function ensureCitizenIdSchema(pool) {
+  if (!schemaPromise) {
+    schemaPromise = (async () => {
+      await pool.request().query(`
+        IF COL_LENGTH('dbo.FARMERS', 'CitizenID') IS NULL
+          ALTER TABLE dbo.FARMERS ADD CitizenID NVARCHAR(13) NULL;
+      `);
+      await pool.request().query(`
+        IF NOT EXISTS (
+          SELECT 1 FROM sys.indexes
+          WHERE name = 'UX_FARMERS_CitizenID'
+            AND object_id = OBJECT_ID('dbo.FARMERS')
+        )
+        CREATE UNIQUE NONCLUSTERED INDEX UX_FARMERS_CitizenID
+          ON dbo.FARMERS (CitizenID)
+          WHERE CitizenID IS NOT NULL;
+      `);
+    })().catch((err) => {
+      schemaPromise = null;
+      throw err;
+    });
+  }
+  return schemaPromise;
 }
 
 /**
@@ -103,7 +109,7 @@ async function syncFarmerUserAccount(pool, { farmerId, citizenId, fullName, phon
   }
 
   const defaultPassword = getDefaultFarmerPassword(normalized);
-  const passwordHash = bcrypt.hashSync(defaultPassword, 10);
+  const passwordHash = await bcrypt.hash(defaultPassword, 10);
 
   // Look up FARMER RoleID dynamically (never assume hardcoded ID)
   const roleRes = await pool.request().query(`SELECT TOP 1 RoleID FROM ROLES WHERE RoleCode = 'FARMER'`);

@@ -52,19 +52,40 @@ function loadDiskCache() {
   }
 }
 
+function pruneExpired(map, maxEntries = 3000) {
+  const now = Date.now();
+  for (const [k, v] of map.entries()) {
+    if (!v || now > v.expiresAt) map.delete(k);
+  }
+  while (map.size > maxEntries) {
+    const firstKey = map.keys().next().value;
+    if (firstKey === undefined) break;
+    map.delete(firstKey);
+  }
+}
+
+let isWritingCache = false;
 function scheduleDiskCacheSave() {
   if (saveTimer) return;
-  saveTimer = setTimeout(() => {
+  saveTimer = setTimeout(async () => {
     saveTimer = null;
+    if (isWritingCache) return;
+    isWritingCache = true;
     try {
+      pruneExpired(sceneCache, 500);
+      pruneExpired(ndviCache, 3000);
       const payload = {
         sceneCache: Object.fromEntries(sceneCache),
         ndviCache: Object.fromEntries(ndviCache),
         latestLayerCache,
       };
-      fs.writeFileSync(CACHE_FILE, JSON.stringify(payload), 'utf8');
+      const tmpFile = `${CACHE_FILE}.tmp`;
+      await fs.promises.writeFile(tmpFile, JSON.stringify(payload), 'utf8');
+      await fs.promises.rename(tmpFile, CACHE_FILE);
     } catch {
-      // Ignore disk write error
+      // Ignore disk write error on ephemeral filesystems
+    } finally {
+      isWritingCache = false;
     }
   }, 1500);
 }
@@ -299,12 +320,20 @@ async function findLatestSentinel2Scene(lat, lng) {
   return scene;
 }
 
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+}
+
 async function readCogBandWithRetry(url, bbox, width, height, retries = 2) {
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const tif = await fromUrl(url);
-      const [raster] = await tif.readRasters({ bbox, width, height });
+      const tif = await withTimeout(fromUrl(url), 15000, 'COG fromUrl');
+      const [raster] = await withTimeout(tif.readRasters({ bbox, width, height }), 15000, 'COG readRasters');
       return raster;
     } catch (err) {
       lastErr = err;
@@ -320,8 +349,8 @@ async function readCogMetaWithRetry(url, retries = 2) {
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const tif = await fromUrl(url);
-      const img = await tif.getImage();
+      const tif = await withTimeout(fromUrl(url), 15000, 'COG meta fromUrl');
+      const img = await withTimeout(tif.getImage(), 15000, 'COG getImage');
       const geoKeys = img.getGeoKeys();
       const epsg = geoKeys?.ProjectedCSTypeGeoKey;
       const zone = epsg >= 32601 && epsg <= 32660 ? epsg - 32600 : 48;
@@ -847,8 +876,11 @@ router.get('/satellite/latest-layer', authRequired, async (_req, res) => {
     };
   }
 
-  latestLayerCache = { value: payload, expiresAt: Date.now() + SCENE_TTL_MS };
-  scheduleDiskCacheSave();
+  // Use a short 5-min TTL when degraded to EOX fallback so real Sentinel-2 recovers quickly
+  const isDegradedFallback = !payload.latestDate;
+  const cacheTtl = isDegradedFallback ? 5 * 60 * 1000 : SCENE_TTL_MS;
+  latestLayerCache = { value: payload, expiresAt: Date.now() + cacheTtl };
+  if (!isDegradedFallback) scheduleDiskCacheSave();
   res.json(payload);
 });
 

@@ -2,26 +2,43 @@ const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const nodemailer = require('nodemailer');
 
+let cachedTransporter = null;
+let cachedTransporterKey = null;
+
 function isSmtpConfigured() {
   return Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
 }
 
-function createTransporter() {
+function getTransporter() {
   const host = process.env.SMTP_HOST || 'smtp.gmail.com';
   const port = Number(process.env.SMTP_PORT || 465);
   const secure = process.env.SMTP_SECURE !== undefined
     ? process.env.SMTP_SECURE === 'true'
     : port === 465;
+  const user = process.env.SMTP_USER;
+  const pass = process.env.SMTP_PASS;
+  const key = `${host}|${port}|${secure}|${user}`;
 
-  return nodemailer.createTransport({
+  if (cachedTransporter && cachedTransporterKey === key) {
+    return cachedTransporter;
+  }
+  if (cachedTransporter) {
+    try { cachedTransporter.close(); } catch { /* ignore */ }
+  }
+
+  cachedTransporter = nodemailer.createTransport({
     host,
     port,
     secure,
-    auth: {
-      user: process.env.SMTP_USER,
-      pass: process.env.SMTP_PASS,
-    },
+    pool: true,
+    maxConnections: 3,
+    connectionTimeout: Number(process.env.SMTP_CONNECT_TIMEOUT_MS || 10000),
+    greetingTimeout: Number(process.env.SMTP_GREETING_TIMEOUT_MS || 10000),
+    socketTimeout: Number(process.env.SMTP_SOCKET_TIMEOUT_MS || 15000),
+    auth: { user, pass },
   });
+  cachedTransporterKey = key;
+  return cachedTransporter;
 }
 
 function esc(v) {
@@ -112,7 +129,7 @@ async function sendRequisitionAlertEmails(recipients, payload) {
   const from = process.env.SMTP_FROM || `"SCMS-BRS น้ำตาลบุรีรัมย์" <${process.env.SMTP_USER}>`;
 
   try {
-    const transporter = createTransporter();
+    const transporter = getTransporter();
     await transporter.sendMail({
       from,
       to: validEmails.join(', '),

@@ -79,7 +79,10 @@ router.post('/auth/login', asyncHandler(async (req, res) => {
     }
   }
 
-  if (!user || !user.IsActive || !bcrypt.compareSync(password, user.PasswordHash)) {
+  const passwordMatch = user && user.IsActive
+    ? await bcrypt.compare(password, user.PasswordHash)
+    : false;
+  if (!passwordMatch) {
     throw new AppError('Invalid username or password', 401);
   }
 

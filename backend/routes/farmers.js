@@ -16,6 +16,9 @@ const {
 
 const router = express.Router();
 
+// Short-lived in-memory cache for geographic filter dropdowns (5 min TTL)
+const FARMER_FILTER_CACHE_TTL_MS = 5 * 60 * 1000;
+const farmerFilterCache = new Map();
 
 // GET /api/farmers -> searchable, paginated farmer overview with their sugarcane profile
 // System-wide list (every farmer) — restricted to staff roles; a FARMER
@@ -33,79 +36,117 @@ router.get('/farmers', authRequired, requireRole('ADMIN', 'MANAGER', 'STAFF'), a
   const pool = await poolPromise;
   await ensureCitizenIdSchema(pool);
   const request = pool.request().input('offset', (page - 1) * pageSize).input('pageSize', pageSize).input('buriram', BURIRAM_PROVINCE);
-  const filters = [];
+  const baseFilters = ['p.Province = @buriram'];
 
   if (search) {
     const cleanSearch = search.replace(/[\s\-]/g, '');
     request.input('search', `%${search}%`);
     request.input('cleanSearch', `%${cleanSearch}%`);
-    filters.push('(f.QuotaCode LIKE @search OR f.FullName LIKE @search OR ps.PlotCode LIKE @search OR f.CitizenID LIKE @cleanSearch)');
+    baseFilters.push('(f.QuotaCode LIKE @search OR f.FullName LIKE @search OR p.PlotCode LIKE @search OR f.CitizenID LIKE @cleanSearch)');
   }
   if (zone) {
     request.input('zone', zone);
-    filters.push('f.ZoneCode = @zone');
+    baseFilters.push('f.ZoneCode = @zone');
   }
   if (district) {
     request.input('district', district);
-    filters.push('ps.District = @district');
+    baseFilters.push('p.District = @district');
   }
   if (subdistrict) {
     request.input('subdistrict', subdistrict);
-    filters.push('ps.Subdistrict = @subdistrict');
-  }
-  if (caneType) {
-    request.input('caneType', caneType);
-    filters.push('(ps.TypeCode = @caneType OR ps.TypeName = @caneType)');
+    baseFilters.push('p.Subdistrict = @subdistrict');
   }
   if (citizenStatus === 'registered') {
-    filters.push('f.CitizenID IS NOT NULL');
+    baseFilters.push('f.CitizenID IS NOT NULL');
   } else if (citizenStatus === 'unregistered') {
-    filters.push('f.CitizenID IS NULL');
+    baseFilters.push('f.CitizenID IS NULL');
   }
-  const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
 
+  let caneJoin = '';
+  if (caneType) {
+    request.input('caneType', caneType);
+    caneJoin = `
+      OUTER APPLY (SELECT TOP 1 c.SugarcaneTypeID FROM CULTIVATIONS c WHERE c.PlotID = p.PlotID ORDER BY c.SeasonYear DESC, c.CultivationID DESC) lc_f
+      LEFT JOIN SUGARCANE_TYPES st_f ON st_f.SugarcaneTypeID = lc_f.SugarcaneTypeID
+    `;
+    baseFilters.push('(st_f.TypeCode = @caneType OR st_f.TypeName = @caneType)');
+  }
+
+  const baseWhere = `WHERE ${baseFilters.join(' AND ')}`;
+
+  // Pagination-first CTE: paginate matching FarmerIDs FIRST (15-25 rows),
+  // then run OUTER APPLY CULTIVATIONS/YIELD_HISTORY & string aggregations ONLY for this page.
   const result = await request.query(`
-    ;WITH plot_summary AS (
-      SELECT
-        p.PlotID, p.PlotCode, p.FarmerID, p.AreaRai, p.District, p.Subdistrict,
-        lc.TargetTons, st.TypeCode, st.TypeName, v.VarietyName,
-        yh.ActualTons
-      FROM FARM_PLOTS p
-      OUTER APPLY (SELECT TOP 1 * FROM CULTIVATIONS c WHERE c.PlotID = p.PlotID ORDER BY c.SeasonYear DESC, c.CultivationID DESC) lc
-      LEFT JOIN SUGARCANE_TYPES st ON st.SugarcaneTypeID = lc.SugarcaneTypeID
-      LEFT JOIN SUGARCANE_VARIETIES v ON v.VarietyID = lc.VarietyID
-      OUTER APPLY (SELECT TOP 1 ActualTons FROM YIELD_HISTORY y WHERE y.PlotID = p.PlotID ORDER BY y.SeasonYear DESC, y.YieldHistoryID DESC) yh
-      WHERE p.Province = @buriram
-    ),
-    farmer_summary AS (
+    ;WITH matched_farmers AS (
       SELECT
         f.FarmerID, f.QuotaCode, f.CitizenID, f.FullName, f.ZoneCode, f.SectionCode, f.RouteNo,
-        COUNT(DISTINCT ps.PlotID) AS PlotCount,
-        COALESCE(SUM(ps.AreaRai), 0) AS TotalAreaRai,
-        COALESCE(SUM(ps.TargetTons), 0) AS TargetTons,
-        COALESCE(SUM(ps.ActualTons), 0) AS ActualTons,
-        STUFF((
-          SELECT DISTINCT ', ' + ps2.TypeName
-          FROM plot_summary ps2 WHERE ps2.FarmerID = f.FarmerID AND ps2.TypeName IS NOT NULL
-          FOR XML PATH(''), TYPE
-        ).value('.', 'NVARCHAR(MAX)'), 1, 2, '') AS CaneTypes,
-        STUFF((
-          SELECT DISTINCT ', ' + ps3.VarietyName
-          FROM plot_summary ps3 WHERE ps3.FarmerID = f.FarmerID AND ps3.VarietyName IS NOT NULL
-          FOR XML PATH(''), TYPE
-        ).value('.', 'NVARCHAR(MAX)'), 1, 2, '') AS Varieties,
-        CAST(CASE WHEN EXISTS (
-          SELECT 1 FROM USERS u WHERE u.FarmerID = f.FarmerID AND u.IsActive = 1
-        ) THEN 1 ELSE 0 END AS BIT) AS HasActiveLogin
+        COUNT(DISTINCT p.PlotID) AS PlotCount,
+        COALESCE(SUM(p.AreaRai), 0) AS TotalAreaRai
       FROM FARMERS f
-      JOIN plot_summary ps ON ps.FarmerID = f.FarmerID
-      ${where}
+      JOIN FARM_PLOTS p ON p.FarmerID = f.FarmerID
+      ${caneJoin}
+      ${baseWhere}
       GROUP BY f.FarmerID, f.QuotaCode, f.CitizenID, f.FullName, f.ZoneCode, f.SectionCode, f.RouteNo
+    ),
+    paged_farmers AS (
+      SELECT *, COUNT(*) OVER() AS TotalCount
+      FROM matched_farmers
+      ORDER BY CASE WHEN CitizenID IS NOT NULL THEN 0 ELSE 1 END, TotalAreaRai DESC, FullName
+      OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
+    ),
+    paged_plots AS (
+      SELECT
+        p.PlotID, p.FarmerID,
+        lc.TargetTons, st.TypeName, v.VarietyName,
+        yh.ActualTons
+      FROM FARM_PLOTS p
+      JOIN paged_farmers pf ON pf.FarmerID = p.FarmerID
+      OUTER APPLY (
+        SELECT TOP 1 c.SugarcaneTypeID, c.VarietyID, c.TargetTons
+        FROM CULTIVATIONS c
+        WHERE c.PlotID = p.PlotID
+        ORDER BY c.SeasonYear DESC, c.CultivationID DESC
+      ) lc
+      LEFT JOIN SUGARCANE_TYPES st ON st.SugarcaneTypeID = lc.SugarcaneTypeID
+      LEFT JOIN SUGARCANE_VARIETIES v ON v.VarietyID = lc.VarietyID
+      OUTER APPLY (
+        SELECT TOP 1 y.ActualTons
+        FROM YIELD_HISTORY y
+        WHERE y.PlotID = p.PlotID
+        ORDER BY y.SeasonYear DESC, y.YieldHistoryID DESC
+      ) yh
+      WHERE p.Province = @buriram
+    ),
+    paged_totals AS (
+      SELECT
+        FarmerID,
+        COALESCE(SUM(TargetTons), 0) AS TargetTons,
+        COALESCE(SUM(ActualTons), 0) AS ActualTons
+      FROM paged_plots
+      GROUP BY FarmerID
     )
-    SELECT *, COUNT(*) OVER() AS TotalCount
-    FROM farmer_summary
-    ORDER BY CASE WHEN CitizenID IS NOT NULL THEN 0 ELSE 1 END, TotalAreaRai DESC, FullName
-    OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
+    SELECT
+      pf.FarmerID, pf.QuotaCode, pf.CitizenID, pf.FullName, pf.ZoneCode, pf.SectionCode, pf.RouteNo,
+      pf.PlotCount, pf.TotalAreaRai,
+      COALESCE(pt.TargetTons, 0) AS TargetTons,
+      COALESCE(pt.ActualTons, 0) AS ActualTons,
+      STUFF((
+        SELECT DISTINCT ', ' + pp.TypeName
+        FROM paged_plots pp WHERE pp.FarmerID = pf.FarmerID AND pp.TypeName IS NOT NULL
+        FOR XML PATH(''), TYPE
+      ).value('.', 'NVARCHAR(MAX)'), 1, 2, '') AS CaneTypes,
+      STUFF((
+        SELECT DISTINCT ', ' + pp.VarietyName
+        FROM paged_plots pp WHERE pp.FarmerID = pf.FarmerID AND pp.VarietyName IS NOT NULL
+        FOR XML PATH(''), TYPE
+      ).value('.', 'NVARCHAR(MAX)'), 1, 2, '') AS Varieties,
+      CAST(CASE WHEN EXISTS (
+        SELECT 1 FROM USERS u WHERE u.FarmerID = pf.FarmerID AND u.IsActive = 1
+      ) THEN 1 ELSE 0 END AS BIT) AS HasActiveLogin,
+      pf.TotalCount
+    FROM paged_farmers pf
+    LEFT JOIN paged_totals pt ON pt.FarmerID = pf.FarmerID
+    ORDER BY CASE WHEN pf.CitizenID IS NOT NULL THEN 0 ELSE 1 END, pf.TotalAreaRai DESC, pf.FullName
   `);
 
   const farmers = result.recordset;
@@ -128,8 +169,14 @@ router.get('/farmers', authRequired, requireRole('ADMIN', 'MANAGER', 'STAFF'), a
 // (which calls this endpoint, not the staff-only dashboard one) uses the
 // identical Zone -> District -> Subdistrict definition as the Dashboard.
 router.get('/farmers/filters', authRequired, asyncHandler(async (req, res) => {
-  const pool = await poolPromise;
   const { zone, district, subdistrict } = req.query;
+  const cacheKey = `${zone || ''}|${district || ''}|${subdistrict || ''}`;
+  const cached = farmerFilterCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return res.json(cached.payload);
+  }
+
+  const pool = await poolPromise;
 
   const districtRequest = pool.request().input('buriram', BURIRAM_PROVINCE);
   const districtClauses = ['p.District IS NOT NULL', 'p.Province = @buriram'];
@@ -184,18 +231,21 @@ router.get('/farmers/filters', authRequired, asyncHandler(async (req, res) => {
           SELECT DISTINCT st.TypeName AS value
           FROM FARM_PLOTS p
           JOIN FARMERS f ON f.FarmerID = p.FarmerID
-          OUTER APPLY (SELECT TOP 1 * FROM CULTIVATIONS c WHERE c.PlotID = p.PlotID ORDER BY c.SeasonYear DESC, c.CultivationID DESC) lc
+          OUTER APPLY (SELECT TOP 1 c.SugarcaneTypeID FROM CULTIVATIONS c WHERE c.PlotID = p.PlotID ORDER BY c.SeasonYear DESC, c.CultivationID DESC) lc
           JOIN SUGARCANE_TYPES st ON st.SugarcaneTypeID = lc.SugarcaneTypeID AND st.Active = 1
           WHERE ${caneTypeClauses.join(' AND ')} ORDER BY value
         `)
       : pool.request().query(`SELECT DISTINCT TypeName AS value FROM SUGARCANE_TYPES WHERE Active = 1 ORDER BY value`),
   ]);
-  res.json({
+  const payload = {
     zones: zones.recordset.map((r) => r.value),
     districts: districts.recordset.map((r) => r.value),
     subdistricts: subdistricts.recordset.map((r) => r.value),
     caneTypes: caneTypes.recordset.map((r) => r.value),
-  });
+  };
+  if (farmerFilterCache.size > 200) farmerFilterCache.clear();
+  farmerFilterCache.set(cacheKey, { payload, expiresAt: Date.now() + FARMER_FILTER_CACHE_TTL_MS });
+  res.json(payload);
 }));
 
 // GET /api/farmers/:farmer_id/overview -> farmer and all associated plot data
@@ -254,7 +304,7 @@ router.get('/farmers/quota/:code', authRequired, asyncHandler(async (req, res) =
     .query(`
       SELECT FarmerID, QuotaCode, CitizenID, FullName, ZoneCode, SectionCode, NosCode, TotalAreaRai
       FROM FARMERS f
-      WHERE (QuotaCode = @quota_code OR QuotaCode = @padded_code OR QuotaCode LIKE '%' + @quota_code OR CitizenID = @citizen_id)
+      WHERE (QuotaCode = @quota_code OR QuotaCode = @padded_code OR CitizenID = @citizen_id)
         AND EXISTS (SELECT 1 FROM FARM_PLOTS p WHERE p.FarmerID = f.FarmerID AND p.Province = @buriram)
       ORDER BY TotalAreaRai DESC
     `);

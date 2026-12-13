@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnInit, OnDestroy, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ImportService, ImportPreviewResponse, ImportExecuteResponse, ImportHistoryItem } from '../../services/api/import.service';
@@ -10,7 +10,7 @@ import { ImportService, ImportPreviewResponse, ImportExecuteResponse, ImportHist
   templateUrl: './import.html',
   styleUrls: ['./import.scss']
 })
-export class Import implements OnInit {
+export class Import implements OnInit, OnDestroy {
   private importService = inject(ImportService);
 
   selectedFile = signal<File | null>(null);
@@ -26,6 +26,7 @@ export class Import implements OnInit {
   errorMessage = signal<string | null>(null);
   history = signal<ImportHistoryItem[]>([]);
   isLoadingHistory = signal<boolean>(false);
+  historyError = signal<string | null>(null);
   isRefreshingHistory = signal<boolean>(false);
   refreshHistoryDone = signal<boolean>(false);
   private refreshHistoryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -62,13 +63,22 @@ export class Import implements OnInit {
     this.fetchHistory();
   }
 
+  ngOnDestroy() {
+    if (this.refreshHistoryTimer) {
+      clearTimeout(this.refreshHistoryTimer);
+      this.refreshHistoryTimer = null;
+    }
+  }
+
   async fetchHistory() {
     this.isLoadingHistory.set(true);
+    this.historyError.set(null);
     try {
       const data = await this.importService.getHistory();
       this.history.set(data || []);
     } catch (err) {
       console.error('Failed to fetch import history', err);
+      this.historyError.set('ไม่สามารถโหลดประวัติการนำเข้าข้อมูลได้ กรุณาลองกดรีเฟรชอีกครั้ง');
     } finally {
       this.isLoadingHistory.set(false);
     }

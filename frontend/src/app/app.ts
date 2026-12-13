@@ -2,6 +2,7 @@ import { Component, OnInit, OnDestroy, inject, signal, computed } from '@angular
 import { RouterOutlet, RouterModule, Router, NavigationEnd } from '@angular/router';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { Subscription } from 'rxjs';
 import { filter } from 'rxjs/operators';
 import { AuthService } from './services/api/auth.service';
 import { LoginResponse } from './models/api.models';
@@ -34,7 +35,10 @@ export class App implements OnInit, OnDestroy {
   notifications = signal<StaffNotificationItem[]>([]);
   unreadCount = signal<number>(0);
   isNotifOpen = signal<boolean>(false);
-  private notifPollTimer: any = null;
+  private notifPollTimer: ReturnType<typeof setInterval> | null = null;
+  private routerSub: Subscription | null = null;
+  private lastNotifFetchAt = 0;
+  private readonly notifPollIntervalMs = 5 * 60 * 1000; // 5 minutes (Azure SQL Serverless auto-pause friendly)
 
   // Page title / breadcrumb mapping
   pageMeta = computed(() => {
@@ -73,41 +77,58 @@ export class App implements OnInit, OnDestroy {
       this.auth.refreshCurrentUser();
     }
 
-    this.router.events
+    this.routerSub = this.router.events
       .pipe(filter((event): event is NavigationEnd => event instanceof NavigationEnd))
       .subscribe((event: NavigationEnd) => {
         this.currentUrl.set(event.urlAfterRedirects);
         this.isLoginPage.set(event.urlAfterRedirects.includes('/login'));
         this.isSidebarOpen.set(false); // Close mobile drawer on navigation
         this.isNotifOpen.set(false);
-        if (!this.isLoginPage() && this.currentUser() && this.currentUser()?.role !== 'FARMER') {
+        if (this.canPollNotifications()) {
           this.loadNotifications();
         }
       });
 
-    if (!this.isLoginPage() && this.currentUser() && this.currentUser()?.role !== 'FARMER') {
+    if (this.canPollNotifications()) {
       this.loadNotifications();
     }
     this.notifPollTimer = setInterval(() => {
-      if (!this.isLoginPage() && this.currentUser() && this.currentUser()?.role !== 'FARMER') {
-        this.loadNotifications();
+      // Pause background polling when tab is hidden so Azure SQL Serverless can auto-pause cleanly
+      if (!document.hidden && this.canPollNotifications()) {
+        this.loadNotifications(true);
       }
-    }, 25000);
+    }, this.notifPollIntervalMs);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     window.addEventListener('scms:refresh-notifications', this.handleExternalNotifRefresh);
   }
 
+  private canPollNotifications(): boolean {
+    return !this.isLoginPage() && !!this.currentUser() && this.currentUser()?.role !== 'FARMER';
+  }
+
+  private handleVisibilityChange = () => {
+    if (!document.hidden && this.canPollNotifications() && Date.now() - this.lastNotifFetchAt >= 30_000) {
+      this.loadNotifications(true);
+    }
+  };
+
   private handleExternalNotifRefresh = () => {
-    if (!this.isLoginPage() && this.currentUser() && this.currentUser()?.role !== 'FARMER') {
-      this.loadNotifications();
+    if (this.canPollNotifications()) {
+      this.loadNotifications(true);
     }
   };
 
   ngOnDestroy() {
     if (this.notifPollTimer) clearInterval(this.notifPollTimer);
+    if (this.routerSub) this.routerSub.unsubscribe();
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     window.removeEventListener('scms:refresh-notifications', this.handleExternalNotifRefresh);
   }
 
-  async loadNotifications() {
+  async loadNotifications(force = false) {
+    const now = Date.now();
+    if (!force && now - this.lastNotifFetchAt < 5000) return;
+    this.lastNotifFetchAt = now;
     try {
       const res = await this.requisitionService.getNotifications();
       this.notifications.set(res.items || []);
@@ -120,7 +141,7 @@ export class App implements OnInit, OnDestroy {
   toggleNotifMenu() {
     const next = !this.isNotifOpen();
     this.isNotifOpen.set(next);
-    if (next) this.loadNotifications();
+    if (next) this.loadNotifications(true);
   }
 
   async openNotification(n: StaffNotificationItem) {
@@ -158,12 +179,18 @@ export class App implements OnInit, OnDestroy {
     if (!raw) return '';
     const d = new Date(raw);
     if (Number.isNaN(d.getTime())) return '';
-    const dd = String(d.getUTCDate()).padStart(2, '0');
-    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-    const beYear = d.getUTCFullYear() + 543;
-    const hh = String(d.getUTCHours()).padStart(2, '0');
-    const min = String(d.getUTCMinutes()).padStart(2, '0');
-    return `${dd}/${mm}/${beYear} ${hh}:${min} น.`;
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Bangkok',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(d);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+    const beYear = Number(get('year')) + 543;
+    return `${get('day')}/${get('month')}/${beYear} ${get('hour')}:${get('minute')} น.`;
   }
 
   toggleSidebar() {

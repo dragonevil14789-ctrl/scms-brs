@@ -296,37 +296,66 @@ router.delete('/suitability/:assessment_id', authRequired, asyncHandler(async (r
 router.post('/recommendation/calculate', authRequired, asyncHandler(async (req, res) => {
   const { plot_id, plot_ids, ph_value, organic_matter, nitrogen, phosphorus, potassium, source } = req.body || {};
 
-  const targetPlotIds = Array.isArray(plot_ids) && plot_ids.length > 0
-    ? plot_ids.map(id => Number(id)).filter(id => Number.isInteger(id))
-    : (plot_id ? [Number(plot_id)] : []);
+  let rawPlotIds = [];
+  if (Array.isArray(plot_ids) && plot_ids.length > 0) {
+    rawPlotIds = plot_ids.map((id) => Number(id));
+    if (rawPlotIds.some((id) => !Number.isInteger(id) || id <= 0)) {
+      throw new AppError('รหัสแปลงอ้อยไม่ถูกต้อง', 400);
+    }
+  } else if (plot_id !== undefined && plot_id !== null && plot_id !== '') {
+    const parsedSingle = Number(plot_id);
+    if (!Number.isInteger(parsedSingle) || parsedSingle <= 0) {
+      throw new AppError('รหัสแปลงอ้อยไม่ถูกต้อง', 400);
+    }
+    rawPlotIds = [parsedSingle];
+  }
+
+  const targetPlotIds = [...new Set(rawPlotIds)];
+  if (targetPlotIds.length > 50) {
+    throw new AppError('สามารถประเมินพร้อมกันได้สูงสุด 50 แปลงต่อครั้ง', 400);
+  }
+  if (req.user?.roleCode === 'FARMER' && targetPlotIds.length === 0) {
+    throw new AppError('กรุณาระบุแปลงอ้อยที่ต้องการประเมิน', 400);
+  }
   const primaryPlotId = targetPlotIds[0] || null;
 
   const pool = await poolPromise;
   let totalAreaRai = 0;
 
+  // Validate ALL target plots (Buriram scope + farmer ownership) BEFORE any write
+  const validatedPlots = [];
   if (targetPlotIds.length > 0) {
     for (const pid of targetPlotIds) {
-      const plotRes = await pool.request().input('plot_id', pid).input('buriram', BURIRAM_PROVINCE).query('SELECT AreaRai, FarmerID FROM FARM_PLOTS WHERE PlotID = @plot_id AND Province = @buriram');
-      if (plotRes.recordset.length) {
-        if (req.user?.roleCode === 'FARMER' && Number(plotRes.recordset[0].FarmerID) !== Number(req.user.farmerId)) {
-          throw new AppError('คุณสามารถประเมินความเหมาะสมได้เฉพาะแปลงอ้อยของตนเองเท่านั้น', 403);
-        }
-        totalAreaRai += plotRes.recordset[0].AreaRai || 0;
-        // Persist real SOIL_TESTS row for each selected plot (Source is NVARCHAR(50))
-        const safeSource = String(source || 'Farmer Wizard Manual Entry').trim().slice(0, 50);
-        await pool.request()
-          .input('plot_id', pid)
-          .input('ph', ph_value ?? null)
-          .input('om', organic_matter ?? null)
-          .input('n', nitrogen ?? null)
-          .input('p', phosphorus ?? null)
-          .input('k', potassium ?? null)
-          .input('source', safeSource)
-          .query(`
-            INSERT INTO SOIL_TESTS (PlotID, PH, OM, NitrogenN, PhosphorusP, PotassiumK, Source)
-            VALUES (@plot_id, @ph, @om, @n, @p, @k, @source)
-          `);
+      const plotRes = await pool.request()
+        .input('plot_id', pid)
+        .input('buriram', BURIRAM_PROVINCE)
+        .query('SELECT PlotID, AreaRai, FarmerID FROM FARM_PLOTS WHERE PlotID = @plot_id AND Province = @buriram');
+      if (!plotRes.recordset.length) {
+        throw new AppError('ไม่พบแปลงอ้อยที่ระบุในระบบ', 404);
       }
+      const plotRow = plotRes.recordset[0];
+      if (req.user?.roleCode === 'FARMER' && Number(plotRow.FarmerID) !== Number(req.user.farmerId)) {
+        throw new AppError('คุณสามารถประเมินความเหมาะสมได้เฉพาะแปลงอ้อยของตนเองเท่านั้น', 403);
+      }
+      validatedPlots.push(plotRow);
+      totalAreaRai += plotRow.AreaRai || 0;
+    }
+
+    const safeSource = String(source || 'Farmer Wizard Manual Entry').trim().slice(0, 50);
+    for (const plotRow of validatedPlots) {
+      // Persist real SOIL_TESTS row for each validated plot (Source is NVARCHAR(50))
+      await pool.request()
+        .input('plot_id', plotRow.PlotID)
+        .input('ph', ph_value ?? null)
+        .input('om', organic_matter ?? null)
+        .input('n', nitrogen ?? null)
+        .input('p', phosphorus ?? null)
+        .input('k', potassium ?? null)
+        .input('source', safeSource)
+        .query(`
+          INSERT INTO SOIL_TESTS (PlotID, PH, OM, NitrogenN, PhosphorusP, PotassiumK, Source)
+          VALUES (@plot_id, @ph, @om, @n, @p, @k, @source)
+        `);
     }
   }
 

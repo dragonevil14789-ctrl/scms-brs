@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, signal, computed } from '@angular/core';
+import { Component, OnInit, OnDestroy, inject, signal, computed } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
@@ -32,7 +32,7 @@ export interface UrgentMissionItem {
   templateUrl: './dashboard.html',
   styleUrl: './dashboard.scss'
 })
-export class Dashboard implements OnInit {
+export class Dashboard implements OnInit, OnDestroy {
   private dashboardService = inject(DashboardService);
   private requisitionService = inject(RequisitionService);
   private router = inject(Router);
@@ -267,6 +267,16 @@ export class Dashboard implements OnInit {
     this.fetchDashboardData();
     this.fetchProblemsAndTrend();
     this.fetchRequisitionBudget();
+  }
+
+  ngOnDestroy() {
+    this.fetchRequestToken++;
+    this.filterOptionsRequestToken++;
+    this.problemsRequestToken++;
+    if (this.refreshDoneTimer) {
+      clearTimeout(this.refreshDoneTimer);
+      this.refreshDoneTimer = null;
+    }
   }
 
   async fetchRequisitionBudget() {

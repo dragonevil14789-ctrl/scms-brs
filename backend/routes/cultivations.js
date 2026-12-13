@@ -120,7 +120,7 @@ router.put('/cultivations/:cultivation_id', authRequired, requireRole('ADMIN', '
         SeasonYear = @seasonYear, SugarcaneTypeID = @sugarcaneTypeId, VarietyID = @varietyId,
         PlantingDate = @plantingDate, CaneAgeDays = @caneAgeDays,
         TargetYieldPerRai = @targetYieldPerRai, TargetTons = @targetTons,
-        IsGradeA = @isGradeA, MillingStatus = @millingStatus, UpdatedAt = SYSDATETIME()
+        IsGradeA = @isGradeA, MillingStatus = @millingStatus, UpdatedAt = SYSUTCDATETIME()
       WHERE CultivationID = @id
     `);
   res.json({ updated: true });

@@ -17,6 +17,14 @@
     </div>
   </div>
 
+  <!-- Non-admin informational notice (prevents blank page if accessed by non-ADMIN staff) -->
+  <div class="settings-card glass-panel" *ngIf="!isAdmin" style="text-align: center; padding: 36px 24px;">
+    <h2 style="margin: 0 0 8px;">สิทธิ์การเข้าถึงจำกัดเฉพาะผู้ดูแลระบบ (ADMIN)</h2>
+    <p style="margin: 0; color: #64748b;">
+      บัญชีของคุณไม่ได้รับสิทธิ์จัดการผู้ใช้งานและการแจ้งเตือนรายโซน กรุณาติดต่อผู้ดูแลระบบหากต้องการเปลี่ยนแปลงการตั้งค่า
+    </p>
+  </div>
+
   <!-- Admin / User Management — internal ADMIN accounts + Zone & Email Alert routing -->
   <div class="settings-card glass-panel user-mgmt-card" *ngIf="isAdmin">
     <div class="card-header"

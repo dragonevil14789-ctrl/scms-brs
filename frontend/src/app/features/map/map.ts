@@ -95,6 +95,8 @@ export class MapView implements AfterViewInit, OnDestroy {
 
   ngOnDestroy() {
     this.plotsRequestToken++; // invalidate any in-flight fetchPlots()
+    this.filtersRequestToken++; // invalidate any in-flight fetchFilters()
+    this.telemetryBatchToken++; // invalidate any in-flight satellite batch
     this.resizeObserver?.disconnect();
     this.map?.remove();
     this.map = null;
@@ -115,8 +117,11 @@ export class MapView implements AfterViewInit, OnDestroy {
     const existing = document.getElementById('leaflet-js') as HTMLScriptElement | null;
     if (existing) {
       await new Promise<void>((res, rej) => {
-        existing.addEventListener('load', () => res());
-        existing.addEventListener('error', () => rej(new Error('โหลด Leaflet ไม่สำเร็จ')));
+        existing.addEventListener('load', () => res(), { once: true });
+        existing.addEventListener('error', () => {
+          existing.remove();
+          rej(new Error('โหลด Leaflet ไม่สำเร็จ'));
+        }, { once: true });
       });
       return;
     }
@@ -126,7 +131,10 @@ export class MapView implements AfterViewInit, OnDestroy {
       script.id = 'leaflet-js';
       script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
       script.onload = () => resolve();
-      script.onerror = () => reject(new Error('ไม่สามารถโหลด Leaflet สำหรับแสดงแผนที่ได้'));
+      script.onerror = () => {
+        script.remove();
+        reject(new Error('ไม่สามารถโหลด Leaflet สำหรับแสดงแผนที่ได้'));
+      };
       document.body.appendChild(script);
     });
   }
@@ -454,7 +462,9 @@ export class MapView implements AfterViewInit, OnDestroy {
               marker.setStyle({ color: live.moistureColor, fillColor: live.moistureColor });
             }
           } catch {
-            // Keep existing popup content on network failure
+            if (this.map) {
+              marker.setPopupContent(this.popupContent(plot, null, true));
+            }
           }
         });
 
@@ -468,7 +478,7 @@ export class MapView implements AfterViewInit, OnDestroy {
     });
   }
 
-  private popupContent(plot: MapPlot, t: any | null) {
+  private popupContent(plot: MapPlot, t: any | null, telemetryFailed = false) {
     const esc = (s: unknown) =>
       String(s ?? '').replace(/[&<>"']/g, c =>
         ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -476,13 +486,17 @@ export class MapView implements AfterViewInit, OnDestroy {
 
     const satBadge = t?.satelliteDate
       ? `🛰️ ${esc(t.satellitePlatform || 'Sentinel-2')} · ${this.formatThaiDate(t.satelliteDate)}`
-      : '🛰️ กำลังดึงข้อมูลจริง...';
+      : telemetryFailed
+        ? '🛰️ ไม่สามารถดึงข้อมูลดาวเทียมได้'
+        : '🛰️ กำลังดึงข้อมูลจริง...';
 
     const ndviHtml = t
       ? t.ndvi != null
         ? `<span style="color: ${t.ndviColor}; font-weight: 700;">${t.ndvi} (${esc(t.ndviLabel)})</span>`
         : `<span style="color: #94a3b8;">ไม่พบข้อมูล</span>`
-      : `<span style="color: #64748b;">กำลังโหลดค่าจริง...</span>`;
+      : telemetryFailed
+        ? `<span style="color: #dc2626;">ไม่สามารถโหลดค่าได้ชั่วคราว</span>`
+        : `<span style="color: #64748b;">กำลังโหลดค่าจริง...</span>`;
 
     const ndmiRow = t?.ndmi != null
       ? `<div style="display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 2px;">
@@ -495,7 +509,9 @@ export class MapView implements AfterViewInit, OnDestroy {
       ? t.moisturePct != null
         ? `<span style="color: ${t.moistureColor}; font-weight: 700;">${t.moisturePct}% (${esc(t.moistureLabel)})</span>`
         : `<span style="color: #94a3b8;">ไม่พบข้อมูล</span>`
-      : `<span style="color: #64748b;">กำลังโหลดค่าจริง...</span>`;
+      : telemetryFailed
+        ? `<span style="color: #dc2626;">ไม่สามารถโหลดค่าได้ชั่วคราว</span>`
+        : `<span style="color: #64748b;">กำลังโหลดค่าจริง...</span>`;
 
     const weatherExtra = t && (t.temperatureC != null || t.soilMoistureVwc != null)
       ? `<div style="margin-top: 4px; padding-top: 4px; border-top: 1px dashed #cbd5e1; font-size: 0.72rem; color: #475569; display: flex; justify-content: space-between; gap: 6px;">

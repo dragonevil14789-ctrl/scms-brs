@@ -111,7 +111,7 @@ router.post('/users', authRequired, requireRole('ADMIN'), asyncHandler(async (re
     throw new AppError(`ชื่อผู้ใช้ "${cleanUser}" มีอยู่ในระบบแล้ว`, 409);
   }
 
-  const passwordHash = bcrypt.hashSync(cleanPass, 10);
+  const passwordHash = await bcrypt.hash(cleanPass, 10);
   const nextReceiveEmail = receiveEmailAlerts !== undefined ? Boolean(receiveEmailAlerts) : true;
   const nextUrgentOnly = emailUrgentOnly !== undefined ? Boolean(emailUrgentOnly) : false;
   const nextAssignedZones = normalizeAssignedZones(assignedZones);
@@ -291,7 +291,7 @@ router.patch('/users/:id', authRequired, requireRole('ADMIN'), asyncHandler(asyn
     .input('assignedZones', nextAssignedZones);
 
   if (cleanPass) {
-    const passwordHash = bcrypt.hashSync(cleanPass, 10);
+    const passwordHash = await bcrypt.hash(cleanPass, 10);
     updReq.input('passwordHash', passwordHash);
     await updReq.query(`
       UPDATE USERS
@@ -352,7 +352,7 @@ router.post('/users/:id/reset-farmer-password', authRequired, requireRole('ADMIN
   }
 
   const last5 = getDefaultFarmerPassword(citizenId);
-  const passwordHash = bcrypt.hashSync(last5, 10);
+  const passwordHash = await bcrypt.hash(last5, 10);
 
   await pool.request()
     .input('id', userId)

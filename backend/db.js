@@ -77,18 +77,107 @@ const config = buildConfig();
 const targetDatabase = process.env.DB_DATABASE || 'SCMS_BRS_DEV';
 const targetServer = process.env.DB_SERVER || 'localhost';
 
-const poolPromise = new sql.ConnectionPool(config)
-  .connect()
-  .then((pool) => {
-    console.log(`✅ Connected to SQL Server (${useOdbc ? 'ODBC' : 'TDS/Cloud'}): ${targetServer} / ${targetDatabase}`);
-    return pool;
-  })
-  .catch((err) => {
-    console.error(`❌ Database connection failed (${targetServer} / ${targetDatabase}):`, err.message);
-    process.exit(1);
-  });
+// Transient / Azure SQL Serverless auto-resume error numbers & codes
+const RETRYABLE_SQL_NUMBERS = new Set([40613, 40501, 40197, 10928, 10929, 49918, 49919, 49920]);
+const RETRYABLE_CODES = new Set(['ETIMEOUT', 'ESOCKET', 'ECONNCLOSED', 'ECONNRESET', 'EPIPE', 'ENOTFOUND']);
+
+function isTransientDbError(err) {
+  if (!err) return false;
+  const num = err.number ?? err.originalError?.info?.number;
+  if (num !== undefined && RETRYABLE_SQL_NUMBERS.has(Number(num))) return true;
+  if (err.code && RETRYABLE_CODES.has(String(err.code))) return true;
+  const msg = String(err.message || '');
+  return /not currently available|auto-paused|timeout|connection is closed|failed to connect/i.test(msg);
+}
+
+let activePool = null;
+let connectingPromise = null;
+let isShuttingDown = false;
+
+async function connectWithRetry(maxAttempts = 4) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (isShuttingDown) throw new Error('Database pool is shutting down');
+    const pool = new sql.ConnectionPool(config);
+    pool.on('error', (err) => {
+      console.error(`⚠️ SQL pool error (${targetServer} / ${targetDatabase}):`, err?.message || err);
+      if (activePool === pool) {
+        activePool = null;
+      }
+    });
+    try {
+      await pool.connect();
+      console.log(`✅ Connected to SQL Server (${useOdbc ? 'ODBC' : 'TDS/Cloud'}): ${targetServer} / ${targetDatabase}`);
+      activePool = pool;
+      return pool;
+    } catch (err) {
+      lastErr = err;
+      try { await pool.close(); } catch { /* ignore cleanup error */ }
+      const shouldRetry = attempt < maxAttempts && isTransientDbError(err);
+      if (!shouldRetry) break;
+      const delayMs = Math.min(3000 * Math.pow(2, attempt - 1), 15000);
+      console.warn(
+        `⏳ SQL Server connect attempt ${attempt}/${maxAttempts} failed (${err.message}); retrying in ${delayMs / 1000}s...`
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  console.error(`❌ Database connection failed (${targetServer} / ${targetDatabase}):`, lastErr?.message || lastErr);
+  throw lastErr;
+}
+
+/**
+ * Returns a healthy connected SQL pool, lazily reconnecting with exponential
+ * backoff if Azure SQL Serverless auto-paused or the connection dropped.
+ */
+function getPool() {
+  if (activePool && activePool.connected) {
+    return Promise.resolve(activePool);
+  }
+  if (!connectingPromise) {
+    connectingPromise = connectWithRetry().finally(() => {
+      connectingPromise = null;
+    });
+  }
+  return connectingPromise;
+}
+
+async function closePool() {
+  isShuttingDown = true;
+  const poolToClose = activePool;
+  activePool = null;
+  if (poolToClose) {
+    try {
+      await poolToClose.close();
+      console.log('🔌 Closed SQL Server connection pool cleanly.');
+    } catch (err) {
+      console.error('⚠️ Error closing SQL pool:', err?.message || err);
+    }
+  }
+}
+
+// Backward-compatible thenable so existing `await poolPromise` in all routes
+// always delegates to getPool() (enabling auto-reconnect after idle/cold-start).
+const poolPromise = {
+  then(onFulfilled, onRejected) {
+    return getPool().then(onFulfilled, onRejected);
+  },
+  catch(onRejected) {
+    return getPool().catch(onRejected);
+  },
+  finally(onFinally) {
+    return getPool().finally(onFinally);
+  },
+};
+
+// Non-fatal startup warm-up (logs readiness without crashing if serverless DB is cold)
+getPool().catch(() => {
+  console.warn('⚠️ Initial SQL warm-up did not complete yet; will automatically reconnect on next request.');
+});
 
 module.exports = {
   sql,
   poolPromise,
+  getPool,
+  closePool,
 };

@@ -6,6 +6,10 @@ const { requireRole, BURIRAM_PROVINCE } = require('../middleware/requireRole');
 
 const router = express.Router();
 
+// Short-lived in-memory cache for dashboard filter dropdowns (5 min TTL)
+const DASHBOARD_FILTER_CACHE_TTL_MS = 5 * 60 * 1000;
+const dashboardFilterCache = new Map();
+
 // Location/suitability filter clauses shared by the dashboard endpoints.
 // Assumes the query joins FARM_PLOTS AS p and FARMERS AS f. Suitability
 // filters against each plot's MOST RECENT SUITABILITY_ASSESSMENTS row (a
@@ -52,40 +56,43 @@ router.get('/dashboard/stats', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
   const plotRequest = pool.request();
   const plotFilters = buildLocationFilters(plotRequest, req.query);
   const plotWhere = plotFilters.length ? `WHERE ${plotFilters.join(' AND ')}` : '';
-  const plotResult = await plotRequest.query(`
-    SELECT COUNT(DISTINCT p.PlotID) AS total_plots, COUNT(DISTINCT p.FarmerID) AS total_farmers, SUM(p.AreaRai) AS total_area
-    FROM FARM_PLOTS p
-    JOIN FARMERS f ON f.FarmerID = p.FarmerID
-    ${plotWhere}
-  `);
 
   const yieldRequest = pool.request();
   const yieldFilters = buildLocationFilters(yieldRequest, req.query);
   if (year) yieldRequest.input('year', String(year));
   const yieldWhere = [...yieldFilters, ...(year ? ['yh.SeasonYear = @year'] : [])];
-  const yieldResult = await yieldRequest.query(`
-    SELECT SUM(yh.ActualTons) AS total_yield
-    FROM YIELD_HISTORY yh
-    JOIN FARM_PLOTS p ON p.PlotID = yh.PlotID
-    JOIN FARMERS f ON f.FarmerID = p.FarmerID
-    ${yieldWhere.length ? `WHERE ${yieldWhere.join(' AND ')}` : ''}
-  `);
 
   const suitabilityRequest = pool.request();
   const suitabilityLocationFilters = buildLocationFilters(suitabilityRequest, req.query);
   const suitabilityWhere = suitabilityLocationFilters.length ? `WHERE ${suitabilityLocationFilters.join(' AND ')}` : '';
-  const suitabilityResult = await suitabilityRequest.query(`
-    SELECT SuitabilityLevel, COUNT(*) AS cnt FROM (
-      SELECT sa.PlotID, sa.SuitabilityLevel,
-        ROW_NUMBER() OVER (PARTITION BY sa.PlotID ORDER BY sa.AssessmentDate DESC, sa.AssessmentID DESC) AS rn
-      FROM SUITABILITY_ASSESSMENTS sa
-      JOIN FARM_PLOTS p ON p.PlotID = sa.PlotID
+
+  const [plotResult, yieldResult, suitabilityResult] = await Promise.all([
+    plotRequest.query(`
+      SELECT COUNT(DISTINCT p.PlotID) AS total_plots, COUNT(DISTINCT p.FarmerID) AS total_farmers, SUM(p.AreaRai) AS total_area
+      FROM FARM_PLOTS p
       JOIN FARMERS f ON f.FarmerID = p.FarmerID
-      ${suitabilityWhere}
-    ) latest
-    WHERE rn = 1
-    GROUP BY SuitabilityLevel
-  `);
+      ${plotWhere}
+    `),
+    yieldRequest.query(`
+      SELECT SUM(yh.ActualTons) AS total_yield
+      FROM YIELD_HISTORY yh
+      JOIN FARM_PLOTS p ON p.PlotID = yh.PlotID
+      JOIN FARMERS f ON f.FarmerID = p.FarmerID
+      ${yieldWhere.length ? `WHERE ${yieldWhere.join(' AND ')}` : ''}
+    `),
+    suitabilityRequest.query(`
+      SELECT SuitabilityLevel, COUNT(*) AS cnt FROM (
+        SELECT sa.PlotID, sa.SuitabilityLevel,
+          ROW_NUMBER() OVER (PARTITION BY sa.PlotID ORDER BY sa.AssessmentDate DESC, sa.AssessmentID DESC) AS rn
+        FROM SUITABILITY_ASSESSMENTS sa
+        JOIN FARM_PLOTS p ON p.PlotID = sa.PlotID
+        JOIN FARMERS f ON f.FarmerID = p.FarmerID
+        ${suitabilityWhere}
+      ) latest
+      WHERE rn = 1
+      GROUP BY SuitabilityLevel
+    `),
+  ]);
   const assessedPlots = suitabilityResult.recordset.reduce((sum, r) => sum + Number(r.cnt), 0);
 
   const plotRow = plotResult.recordset[0] || {};
@@ -188,26 +195,28 @@ router.get('/dashboard/yield-trend', authRequired, requireRole('ADMIN', 'MANAGER
 
   const yieldRequest = pool.request();
   const yieldFilters = buildLocationFilters(yieldRequest, req.query);
-  const result = await yieldRequest.query(`
-    SELECT yh.SeasonYear AS season_year, SUM(yh.ActualTons) AS actual_tons, COUNT(DISTINCT yh.PlotID) AS plot_count
-    FROM YIELD_HISTORY yh
-    JOIN FARM_PLOTS p ON p.PlotID = yh.PlotID
-    JOIN FARMERS f ON f.FarmerID = p.FarmerID
-    WHERE ${yieldFilters.join(' AND ')}
-    GROUP BY yh.SeasonYear
-    ORDER BY yh.SeasonYear ASC
-  `);
-
   const targetRequest = pool.request();
   const targetFilters = buildLocationFilters(targetRequest, req.query);
-  const targetResult = await targetRequest.query(`
-    SELECT c.SeasonYear AS season_year, SUM(c.TargetTons) AS target_tons
-    FROM CULTIVATIONS c
-    JOIN FARM_PLOTS p ON p.PlotID = c.PlotID
-    JOIN FARMERS f ON f.FarmerID = p.FarmerID
-    WHERE c.TargetTons IS NOT NULL AND ${targetFilters.join(' AND ')}
-    GROUP BY c.SeasonYear
-  `);
+
+  const [result, targetResult] = await Promise.all([
+    yieldRequest.query(`
+      SELECT yh.SeasonYear AS season_year, SUM(yh.ActualTons) AS actual_tons, COUNT(DISTINCT yh.PlotID) AS plot_count
+      FROM YIELD_HISTORY yh
+      JOIN FARM_PLOTS p ON p.PlotID = yh.PlotID
+      JOIN FARMERS f ON f.FarmerID = p.FarmerID
+      WHERE ${yieldFilters.join(' AND ')}
+      GROUP BY yh.SeasonYear
+      ORDER BY yh.SeasonYear ASC
+    `),
+    targetRequest.query(`
+      SELECT c.SeasonYear AS season_year, SUM(c.TargetTons) AS target_tons
+      FROM CULTIVATIONS c
+      JOIN FARM_PLOTS p ON p.PlotID = c.PlotID
+      JOIN FARMERS f ON f.FarmerID = p.FarmerID
+      WHERE c.TargetTons IS NOT NULL AND ${targetFilters.join(' AND ')}
+      GROUP BY c.SeasonYear
+    `),
+  ]);
   const targetByYear = Object.fromEntries(targetResult.recordset.map((r) => [r.season_year, r.target_tons]));
 
   res.json(result.recordset.map((r) => ({
@@ -271,9 +280,15 @@ router.get('/dashboard/zone-yield', authRequired, requireRole('ADMIN', 'MANAGER'
 // combination that can never exist. Section now cascades the same way
 // District does.
 router.get('/dashboard/filters', authRequired, requireRole('ADMIN', 'MANAGER', 'STAFF'), asyncHandler(async (req, res) => {
+  const { zone, district, subdistrict } = req.query;
+  const cacheKey = `${zone || ''}|${district || ''}|${subdistrict || ''}`;
+  const cached = dashboardFilterCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return res.json(cached.payload);
+  }
+
   const pool = await poolPromise;
   const withBuriram = () => pool.request().input('buriram', BURIRAM_PROVINCE);
-  const { zone, district, subdistrict } = req.query;
 
   const districtRequest = withBuriram();
   const districtClauses = ['p.District IS NOT NULL', 'p.Province = @buriram'];
@@ -302,13 +317,12 @@ router.get('/dashboard/filters', authRequired, requireRole('ADMIN', 'MANAGER', '
   if (district) { suitabilityRequest.input('district', String(district)); suitabilityClauses.push('p.District = @district'); }
   if (subdistrict) { suitabilityRequest.input('subdistrict', String(subdistrict)); suitabilityClauses.push('p.Subdistrict = @subdistrict'); }
 
-  const [years, provinces, districts, subdistricts, zones, sections, suitabilityLevels] = await Promise.all([
+  const [years, districts, subdistricts, zones, sections, suitabilityLevels] = await Promise.all([
     withBuriram().query(`
       SELECT DISTINCT yh.SeasonYear AS value FROM YIELD_HISTORY yh
       JOIN FARM_PLOTS p ON p.PlotID = yh.PlotID
       WHERE yh.SeasonYear IS NOT NULL AND p.Province = @buriram ORDER BY value
     `),
-    withBuriram().query('SELECT DISTINCT Province AS value FROM FARM_PLOTS WHERE Province = @buriram ORDER BY value'),
     // District cascades from Zone: joins FARM_PLOTS -> FARMERS since
     // ZoneCode lives on FARMERS, District lives on FARM_PLOTS.
     districtRequest.query(`
@@ -345,15 +359,18 @@ router.get('/dashboard/filters', authRequired, requireRole('ADMIN', 'MANAGER', '
       WHERE ${suitabilityClauses.join(' AND ')} ORDER BY value
     `),
   ]);
-  res.json({
+  const payload = {
     years: years.recordset.map((r) => r.value),
-    provinces: provinces.recordset.map((r) => r.value),
+    provinces: [BURIRAM_PROVINCE],
     districts: districts.recordset.map((r) => r.value),
     subdistricts: subdistricts.recordset.map((r) => r.value),
     zones: zones.recordset.map((r) => r.value),
     sections: sections.recordset.map((r) => r.value),
     suitabilityLevels: suitabilityLevels.recordset.map((r) => r.value),
-  });
+  };
+  if (dashboardFilterCache.size > 200) dashboardFilterCache.clear();
+  dashboardFilterCache.set(cacheKey, { payload, expiresAt: Date.now() + DASHBOARD_FILTER_CACHE_TTL_MS });
+  res.json(payload);
 }));
 
 module.exports = router;

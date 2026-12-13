@@ -143,12 +143,18 @@ export class FarmerSuitability implements OnInit {
     if (!raw) return '-';
     const d = new Date(raw);
     if (Number.isNaN(d.getTime())) return '-';
-    const dd = String(d.getUTCDate()).padStart(2, '0');
-    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-    const beYear = d.getUTCFullYear() + 543;
-    const hh = String(d.getUTCHours()).padStart(2, '0');
-    const min = String(d.getUTCMinutes()).padStart(2, '0');
-    return `${dd}/${mm}/${beYear} ${hh}:${min} น.`;
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Bangkok',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(d);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+    const beYear = Number(get('year')) + 543;
+    return `${get('day')}/${get('month')}/${beYear} ${get('hour')}:${get('minute')} น.`;
   }
 
   async ngOnInit() {
@@ -173,7 +179,8 @@ export class FarmerSuitability implements OnInit {
     const list = this.myRequisitions();
     const exact = list.find((r) => Number(r.AssessmentID) === aid);
     if (exact) return exact;
-    return list.find((r) => Number(r.PlotID) === pid) || null;
+    // Only fall back to PlotID matching for legacy requisitions that have no AssessmentID
+    return list.find((r) => r.AssessmentID == null && Number(r.PlotID) === pid) || null;
   }
 
   private buildDefaultDraftItems(h: any): { name: string; qty: string; unit: string; note: string }[] {
@@ -199,7 +206,7 @@ export class FarmerSuitability implements OnInit {
         note: 'เพิ่มอินทรียวัตถุ (OM)',
       });
     }
-    if (factors.has('p')) {
+    if (factors.has('phosphorus') || factors.has('p')) {
       items.push({
         name: 'ปุ๋ยเคมีรองพื้นสูตรตัวกลางสูง (0-46-0 / 16-20-0)',
         qty: area > 0 ? String(Math.max(1, Math.ceil(area))) : '1',
@@ -207,7 +214,7 @@ export class FarmerSuitability implements OnInit {
         note: 'เร่งรากและแตกกอ (P)',
       });
     }
-    if (factors.has('k')) {
+    if (factors.has('potassium') || factors.has('k')) {
       items.push({
         name: 'ปุ๋ยเคมีบำรุงลำและเพิ่มความหวาน (0-0-60 / 15-5-30)',
         qty: area > 0 ? String(Math.max(1, Math.ceil(area))) : '1',
@@ -288,7 +295,7 @@ export class FarmerSuitability implements OnInit {
       if (editId) {
         await this.api.updateRequisition(editId, {
           items: cleanItems,
-          farmerNote: this.reqDraftNote.trim() || undefined,
+          farmerNote: this.reqDraftNote.trim(),
           isUrgent: this.reqDraftUrgent,
         });
         this.showReqToast('แก้ไขคำขอเบิกปุ๋ยเรียบร้อยแล้ว');
@@ -297,12 +304,12 @@ export class FarmerSuitability implements OnInit {
           plotId: Number(h.PlotID),
           assessmentId: Number(h.AssessmentID) || null,
           items: cleanItems,
-          farmerNote: this.reqDraftNote.trim() || undefined,
+          farmerNote: this.reqDraftNote.trim(),
           isUrgent: this.reqDraftUrgent,
         });
         const emailNote =
-          res?.EmailDeliveryStatus === 'SENT'
-            ? ` และส่งอีเมลไปยังเจ้าหน้าที่โซน ${res.ZoneCode || '-'} แล้ว`
+          res?.EmailDeliveryStatus === 'SENT' || res?.EmailDeliveryStatus === 'QUEUED'
+            ? ` และแจ้งเตือนเจ้าหน้าที่โซน ${res.ZoneCode || '-'} (กระดิ่งและอีเมล) แล้ว`
             : ` และแจ้งเตือนไปยังกระดิ่งเจ้าหน้าที่โซน ${res.ZoneCode || '-'} แล้ว`;
         this.showReqToast(`ส่งคำขอเบิกปุ๋ยแปลง ${h.PlotCode} เรียบร้อย${emailNote}`);
       }

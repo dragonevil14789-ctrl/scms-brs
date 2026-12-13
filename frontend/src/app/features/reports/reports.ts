@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, signal, computed } from '@angular/core';
+import { Component, OnInit, OnDestroy, inject, signal, computed } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
@@ -20,7 +20,7 @@ type ReportTab = 'soil' | 'farmers' | 'yield' | 'financials';
   templateUrl: './reports.html',
   styleUrls: ['./reports.scss']
 })
-export class Reports implements OnInit {
+export class Reports implements OnInit, OnDestroy {
   private reportService = inject(ReportService);
   private dashboardService = inject(DashboardService);
   private router = inject(Router);
@@ -55,38 +55,69 @@ export class Reports implements OnInit {
     );
   });
 
-  isLoading = signal(true);
+  // Per-tab lazy loading & isolated error state (so 1 slow/failed tab doesn't block all 4)
+  private loadedTabs = new Set<ReportTab>();
+  private tabLoading = signal<Record<ReportTab, boolean>>({
+    soil: false,
+    farmers: false,
+    yield: false,
+    financials: false,
+  });
+  private tabErrors = signal<Record<ReportTab, string | null>>({
+    soil: null,
+    farmers: null,
+    yield: null,
+    financials: null,
+  });
+
+  isLoading = computed(() => this.tabLoading()[this.activeTab()]);
+  error = computed(() => this.tabErrors()[this.activeTab()]);
   isRefreshing = signal(false);
   refreshDone = signal(false);
-  error = signal<string | null>(null);
   private refreshDoneTimer: ReturnType<typeof setTimeout> | null = null;
 
   ngOnInit() {
-    this.fetchReportsData();
+    this.loadTab('soil');
+  }
+
+  ngOnDestroy() {
+    if (this.refreshDoneTimer) {
+      clearTimeout(this.refreshDoneTimer);
+      this.refreshDoneTimer = null;
+    }
+  }
+
+  async loadTab(tab: ReportTab, force = false) {
+    if (!force && this.loadedTabs.has(tab)) return;
+    this.tabLoading.update((m) => ({ ...m, [tab]: true }));
+    this.tabErrors.update((m) => ({ ...m, [tab]: null }));
+    try {
+      if (tab === 'soil') {
+        const soil = await this.reportService.soilAssessments();
+        this.assessments.set(soil);
+        this.filterData();
+        this.calculateStats(soil);
+      } else if (tab === 'farmers') {
+        const farmers = await this.reportService.farmers();
+        this.farmerReport.set(farmers);
+      } else if (tab === 'yield') {
+        const zones = await this.dashboardService.zoneYield();
+        this.zoneYield.set(zones);
+      } else if (tab === 'financials') {
+        const financials = await this.reportService.financialsByZone();
+        this.financialByZone.set(financials);
+      }
+      this.loadedTabs.add(tab);
+    } catch (err) {
+      console.error(`Failed to fetch report tab: ${tab}`, err);
+      this.tabErrors.update((m) => ({ ...m, [tab]: 'ไม่สามารถโหลดรายงานนี้ได้ กรุณาลองใหม่อีกครั้ง' }));
+    } finally {
+      this.tabLoading.update((m) => ({ ...m, [tab]: false }));
+    }
   }
 
   async fetchReportsData() {
-    this.isLoading.set(true);
-    this.error.set(null);
-    try {
-      const [soil, farmers, zones, financials] = await Promise.all([
-        this.reportService.soilAssessments(),
-        this.reportService.farmers(),
-        this.dashboardService.zoneYield(),
-        this.reportService.financialsByZone(),
-      ]);
-      this.assessments.set(soil);
-      this.filterData();
-      this.calculateStats(soil);
-      this.farmerReport.set(farmers);
-      this.zoneYield.set(zones);
-      this.financialByZone.set(financials);
-    } catch (err) {
-      console.error('Failed to fetch reports data', err);
-      this.error.set('ไม่สามารถโหลดรายงานได้');
-    } finally {
-      this.isLoading.set(false);
-    }
+    await this.loadTab(this.activeTab(), true);
   }
 
   async refreshAll() {
@@ -94,9 +125,11 @@ export class Reports implements OnInit {
     this.isRefreshing.set(true);
     this.refreshDone.set(false);
     if (this.refreshDoneTimer) clearTimeout(this.refreshDoneTimer);
+    // Mark all tabs stale so switching tabs fetches fresh data, and immediately reload the active tab
+    this.loadedTabs.clear();
     try {
       await Promise.all([
-        this.fetchReportsData(),
+        this.loadTab(this.activeTab(), true),
         new Promise((resolve) => setTimeout(resolve, 350)),
       ]);
       this.refreshDone.set(true);
@@ -108,6 +141,9 @@ export class Reports implements OnInit {
 
   setTab(tab: ReportTab) {
     this.activeTab.set(tab);
+    if (!this.loadedTabs.has(tab) && !this.tabLoading()[tab]) {
+      this.loadTab(tab);
+    }
   }
 
   calculateStats(data: SoilAssessmentReportItem[]) {

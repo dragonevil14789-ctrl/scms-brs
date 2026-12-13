@@ -280,7 +280,7 @@
         </thead>
         <tbody>
           <tr *ngFor="let h of history()" class="history-row">
-            <td>{{ h.created_at | date:'dd/MM/yyyy HH:mm' }}</td>
+            <td>{{ h.created_at | date:'dd/MM/yyyy HH:mm':'+0700' }}</td>
             <td><span class="batch-pill">{{ h.batch_id }}</span></td>
             <td><strong>{{ h.file_name }}</strong></td>
             <td>{{ h.total_rows | number }}</td>
@@ -296,7 +296,13 @@
             <td><span class="user-badge">{{ h.imported_by }}</span></td>
             <td><span class="status-badge success">✔ {{ h.status }}</span></td>
           </tr>
-          <tr *ngIf="history().length === 0">
+          <tr *ngIf="isLoadingHistory() && history().length === 0">
+            <td colspan="9" class="no-history">กำลังโหลดประวัติการนำเข้าข้อมูล...</td>
+          </tr>
+          <tr *ngIf="!isLoadingHistory() && historyError()">
+            <td colspan="9" class="no-history" style="color: #b91c1c;">{{ historyError() }}</td>
+          </tr>
+          <tr *ngIf="!isLoadingHistory() && !historyError() && history().length === 0">
             <td colspan="9" class="no-history">ยังไม่มีประวัติการนำเข้าข้อมูลในระบบ</td>
           </tr>
         </tbody>

@@ -1,9 +1,8 @@
-let schemaEnsured = false;
+let schemaPromise = null;
 
-async function ensureRequisitionSchema(pool) {
-  if (schemaEnsured) return;
-
-  await pool.request().query(`
+function ensureRequisitionSchema(pool) {
+  if (!schemaPromise) {
+    schemaPromise = pool.request().query(`
     IF COL_LENGTH('dbo.USERS', 'ReceiveEmailAlerts') IS NULL
       ALTER TABLE dbo.USERS ADD ReceiveEmailAlerts BIT NOT NULL CONSTRAINT DF_USERS_ReceiveEmailAlerts DEFAULT 1;
 
@@ -36,8 +35,8 @@ async function ensureRequisitionSchema(pool) {
       PickedUpByUserID INT NULL,
       PickedUpByName NVARCHAR(150) NULL,
       TotalApprovedAmount DECIMAL(14,2) NOT NULL DEFAULT 0,
-      CreatedAt DATETIME2(0) NOT NULL DEFAULT SYSDATETIME(),
-      UpdatedAt DATETIME2(0) NOT NULL DEFAULT SYSDATETIME()
+      CreatedAt DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME(),
+      UpdatedAt DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()
     );
 
     IF COL_LENGTH('dbo.MATERIAL_REQUISITIONS', 'PickedUpAt') IS NULL
@@ -62,11 +61,14 @@ async function ensureRequisitionSchema(pool) {
       Message NVARCHAR(500) NOT NULL,
       IsUrgent BIT NOT NULL DEFAULT 0,
       IsRead BIT NOT NULL DEFAULT 0,
-      CreatedAt DATETIME2(0) NOT NULL DEFAULT SYSDATETIME()
+      CreatedAt DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()
     );
-  `);
-
-  schemaEnsured = true;
+  `).catch((err) => {
+      schemaPromise = null;
+      throw err;
+    });
+  }
+  return schemaPromise;
 }
 
 function normalizeAssignedZones(raw) {

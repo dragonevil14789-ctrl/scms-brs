@@ -1,37 +1,34 @@
 const jwt = require('jsonwebtoken');
 
 const DEV_DEFAULT_SECRET = 'dev-secret-change-me';
-const JWT_SECRET = process.env.JWT_SECRET || DEV_DEFAULT_SECRET;
+const JWT_SECRET = (process.env.JWT_SECRET || '').trim() || DEV_DEFAULT_SECRET;
+const MIN_PROD_SECRET_LENGTH = 32;
 
 /**
- * Phase 7, STEP 5: called once at server startup (server.js). In
- * production/staging, running with the known dev-default secret would let
- * anyone forge a valid token offline, so this fails fast with a clear
- * configuration error instead of starting the server. In development the
- * fallback is still allowed (unchanged behavior) but loudly warned about —
- * same JWT algorithm (HS256, jsonwebtoken's default) and 8h expiry as
- * before; neither is touched here.
+ * Phase 7, STEP 5 (hardened in Phase 1 audit fix): called once at server startup
+ * after dotenv is loaded. Rejects missing, default, or short (<32 char) secrets
+ * in production/staging so tokens cannot be forged offline.
  */
 function requireJwtSecret() {
   const env = (process.env.NODE_ENV || 'development').toLowerCase();
-  const usingDefault = !process.env.JWT_SECRET;
+  const configured = (process.env.JWT_SECRET || '').trim();
+  const isProdOrStaging = env === 'production' || env === 'staging';
+  const isWeakOrDefault = !configured || configured === DEV_DEFAULT_SECRET;
 
-  if (usingDefault && (env === 'production' || env === 'staging')) {
+  if (isProdOrStaging && (isWeakOrDefault || configured.length < MIN_PROD_SECRET_LENGTH)) {
     throw new Error(
-      `Refusing to start: NODE_ENV=${env} but JWT_SECRET is not set (would sign tokens with the ` +
-      `well-known development default "${DEV_DEFAULT_SECRET}"). Set a long random JWT_SECRET ` +
-      `environment variable before starting the server in this environment — see backend/.env.example.`
+      `Refusing to start: NODE_ENV=${env} requires a real JWT_SECRET (at least ${MIN_PROD_SECRET_LENGTH} chars, ` +
+      `not "${DEV_DEFAULT_SECRET}"). Generate one with: ` +
+      `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`
     );
   }
-  if (usingDefault) {
-    console.warn(`⚠️  JWT_SECRET is not set — using the development default. Set JWT_SECRET before deploying beyond local development.`);
+  if (isWeakOrDefault) {
+    console.warn(`⚠️  JWT_SECRET is not set or uses the development default. Set a strong JWT_SECRET in backend/.env before deploying.`);
   }
 }
 
 /**
- * Verifies a Bearer JWT and attaches { userId, username, roleCode } to
- * req.user. Not applied globally yet (Phase 4, STEP 17) — only routes that
- * explicitly use this middleware require a token.
+ * Verifies a Bearer JWT (pinned to HS256) and attaches user claims to req.user.
  */
 function authRequired(req, res, next) {
   const header = req.headers.authorization || '';
@@ -39,7 +36,7 @@ function authRequired(req, res, next) {
   if (!token) return res.status(401).json({ error: 'Authentication required' });
 
   try {
-    req.user = jwt.verify(token, JWT_SECRET);
+    req.user = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
     next();
   } catch {
     return res.status(401).json({ error: 'Invalid or expired session' });

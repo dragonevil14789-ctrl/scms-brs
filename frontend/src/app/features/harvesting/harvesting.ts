@@ -1,4 +1,4 @@
-import { Component, signal, OnInit, inject } from '@angular/core';
+import { Component, signal, OnInit, OnDestroy, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
@@ -12,7 +12,7 @@ import { HarvestScheduleItem, HarvestSummary } from '../../models/api.models';
   templateUrl: './harvesting.html',
   standalone: true
 })
-export class Harvesting implements OnInit {
+export class Harvesting implements OnInit, OnDestroy {
   private harvestService = inject(HarvestService);
   private router = inject(Router);
 
@@ -34,6 +34,14 @@ export class Harvesting implements OnInit {
 
   async ngOnInit() {
     await Promise.all([this.fetchSchedule(), this.fetchSummary()]);
+  }
+
+  ngOnDestroy() {
+    this.fetchRequestToken++;
+    if (this.refreshDoneTimer) {
+      clearTimeout(this.refreshDoneTimer);
+      this.refreshDoneTimer = null;
+    }
   }
 
   async refreshAll() {

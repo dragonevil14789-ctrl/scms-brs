@@ -2,7 +2,7 @@
   "name": "scms-backend",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
@@ -12,14 +12,20 @@
   "type": "commonjs",
   "dependencies": {
     "bcryptjs": "^3.0.3",
+    "compression": "^1.8.1",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.0.1",
     "geotiff": "^3.0.5",
+    "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.3",
-    "msnodesqlv8": "^5.3.0",
     "mssql": "^12.7.0",
-    "nodemailer": "^10.6.6"
+    "nodemailer": "^10.6.6",
+    "xlsx": "^0.18.5"
+  },
+  "optionalDependencies": {
+    "msnodesqlv8": "^5.3.0"
   },
   "allowScripts": {
     "msnodesqlv8@5.3.0": true

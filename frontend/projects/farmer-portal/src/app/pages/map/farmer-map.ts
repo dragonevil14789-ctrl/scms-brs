@@ -37,26 +37,43 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
   private layerControl: any;
   private resizeObserver?: ResizeObserver;
   private hasFittedOnce = false;
+  private destroyed = false;
+  private hasRequestedBatchTelemetry = false;
+  private initInvalidateTimer: ReturnType<typeof setTimeout> | null = null;
 
   async ngAfterViewInit() {
     try {
       await this.loadLeaflet();
+      if (this.destroyed) return;
       this.initMap();
       const res = await this.api.getMyMapPlots();
+      if (this.destroyed) return;
       const list = res.data || [];
       this.plots.set(list);
       this.renderMarkers();
-      // Fetch real Sentinel-2 NDVI + Open-Meteo soil moisture & latest Sentinel-2 RGB basemap in background
-      this.loadLiveTelemetry(list);
+      // Defer heavy batch Sentinel-2 + Open-Meteo fetch until NDVI/Water mode is selected;
+      // single-point live telemetry still loads on demand when a plot marker popup opens.
+      if (this.viewMode() !== 'standard') {
+        this.loadLiveTelemetry(list);
+      }
       this.attachLatestSentinel2BaseLayer();
     } catch (err) {
-      this.error.set(err instanceof Error ? err.message : 'ไม่สามารถโหลดแผนที่แปลงอ้อยได้');
+      if (!this.destroyed) {
+        this.error.set(err instanceof Error ? err.message : 'ไม่สามารถโหลดแผนที่แปลงอ้อยได้');
+      }
     } finally {
-      this.isLoading.set(false);
+      if (!this.destroyed) {
+        this.isLoading.set(false);
+      }
     }
   }
 
   ngOnDestroy() {
+    this.destroyed = true;
+    if (this.initInvalidateTimer) {
+      clearTimeout(this.initInvalidateTimer);
+      this.initInvalidateTimer = null;
+    }
     this.resizeObserver?.disconnect();
     this.map?.remove();
     this.map = null;
@@ -64,6 +81,9 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
 
   setViewMode(mode: 'standard' | 'ndvi' | 'water') {
     this.viewMode.set(mode);
+    if (mode !== 'standard' && !this.hasRequestedBatchTelemetry && this.plots().length > 0) {
+      this.loadLiveTelemetry(this.plots());
+    }
     this.renderMarkers();
   }
 
@@ -90,17 +110,20 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
       .map((p) => ({ plot_id: p.plot_id, lat: Number(p.lat), lng: Number(p.lng) }));
 
     if (!valid.length) return;
+    this.hasRequestedBatchTelemetry = true;
 
     this.isLoadingTelemetry.set(true);
     try {
       const res = await this.api.getSatelliteBatch(valid);
+      if (this.destroyed) return;
       this.telemetryMap.set(res.data || {});
       if (res.meta) this.telemetryMeta.set(res.meta);
       this.renderMarkers();
     } catch (e) {
+      this.hasRequestedBatchTelemetry = false;
       console.warn('Could not fetch live satellite telemetry:', e);
     } finally {
-      this.isLoadingTelemetry.set(false);
+      if (!this.destroyed) this.isLoadingTelemetry.set(false);
     }
   }
 
@@ -163,7 +186,10 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
     if (existing) {
       await new Promise<void>((resolve, reject) => {
         existing.addEventListener('load', () => resolve(), { once: true });
-        existing.addEventListener('error', () => reject(new Error('ไม่สามารถโหลดแผนที่ Leaflet ได้')), { once: true });
+        existing.addEventListener('error', () => {
+          existing.remove();
+          reject(new Error('ไม่สามารถโหลดแผนที่ Leaflet ได้'));
+        }, { once: true });
       });
       return;
     }
@@ -173,7 +199,10 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
       script.id = 'leaflet-js';
       script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
       script.onload = () => resolve();
-      script.onerror = () => reject(new Error('ไม่สามารถโหลดแผนที่ Leaflet ได้'));
+      script.onerror = () => {
+        script.remove();
+        reject(new Error('ไม่สามารถโหลดแผนที่ Leaflet ได้'));
+      };
       document.body.appendChild(script);
     });
   }
@@ -206,50 +235,70 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
         });
         this.resizeObserver.observe(this.mapEl.nativeElement);
       }
-      setTimeout(() => this.map?.invalidateSize(), 150);
+      this.initInvalidateTimer = setTimeout(() => {
+        this.initInvalidateTimer = null;
+        if (!this.destroyed) this.map?.invalidateSize();
+      }, 150);
     });
   }
 
-  private buildPopupElement(p: any, t: any | null): HTMLElement {
+  private escHtml(value: unknown): string {
+    return String(value ?? '').replace(/[&<>"']/g, (c) =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c)
+    );
+  }
+
+  private safeColor(color: unknown, fallback = '#64748b'): string {
+    const raw = String(color ?? '').trim();
+    return /^#[0-9a-fA-F]{3,8}$/.test(raw) ? raw : fallback;
+  }
+
+  private buildPopupElement(p: any, t: any | null, telemetryFailed = false): HTMLElement {
     const popupEl = document.createElement('div');
     popupEl.style.fontFamily = 'Sarabun, Inter, sans-serif';
     popupEl.style.minWidth = '245px';
 
     const satBadge = t?.satelliteDate
-      ? `🛰️ ${t.satellitePlatform || 'Sentinel-2'} · ${this.formatThaiDate(t.satelliteDate)}`
-      : this.isLoadingTelemetry()
-        ? '🛰️ กำลังดึงข้อมูลจริง...'
-        : '🛰️ Sentinel-2 L2A';
+      ? `🛰️ ${this.escHtml(t.satellitePlatform || 'Sentinel-2')} · ${this.formatThaiDate(t.satelliteDate)}`
+      : telemetryFailed
+        ? '🛰️ ไม่สามารถดึงข้อมูลดาวเทียมได้'
+        : this.isLoadingTelemetry()
+          ? '🛰️ กำลังดึงข้อมูลจริง...'
+          : '🛰️ Sentinel-2 L2A';
 
     const ndviBlock = t
       ? t.ndvi != null
-        ? `<span style="color:${t.ndviColor};font-weight:700;">${t.ndvi} (${t.ndviLabel})</span>`
+        ? `<span style="color:${this.safeColor(t.ndviColor)};font-weight:700;">${this.escHtml(t.ndvi)} (${this.escHtml(t.ndviLabel)})</span>`
         : `<span style="color:#94a3b8;">ไม่พบข้อมูล</span>`
-      : `<span style="color:#64748b;">กำลังโหลดค่าจริง...</span>`;
+      : telemetryFailed
+        ? `<span style="color:#dc2626;">ไม่สามารถโหลดค่าได้ชั่วคราว</span>`
+        : `<span style="color:#64748b;">กำลังโหลดค่าจริง...</span>`;
 
     const ndmiRow = t?.ndmi != null
       ? `<div style="display:flex;justify-content:space-between;margin-bottom:3px;">
            <span style="color:#64748b;">ความชื้นใบ (NDMI):</span>
-           <span style="color:#0284c7;font-weight:700;">${t.ndmi}</span>
+           <span style="color:#0284c7;font-weight:700;">${this.escHtml(t.ndmi)}</span>
          </div>`
       : '';
 
     const moistureBlock = t
       ? t.moisturePct != null
-        ? `<span style="color:${t.moistureColor};font-weight:700;">${t.moisturePct}% (${t.moistureLabel})</span>`
+        ? `<span style="color:${this.safeColor(t.moistureColor)};font-weight:700;">${this.escHtml(t.moisturePct)}% (${this.escHtml(t.moistureLabel)})</span>`
         : `<span style="color:#94a3b8;">ไม่พบข้อมูล</span>`
-      : `<span style="color:#64748b;">กำลังโหลดค่าจริง...</span>`;
+      : telemetryFailed
+        ? `<span style="color:#dc2626;">ไม่สามารถโหลดค่าได้ชั่วคราว</span>`
+        : `<span style="color:#64748b;">กำลังโหลดค่าจริง...</span>`;
 
     const weatherExtra = t && (t.temperatureC != null || t.soilMoistureVwc != null)
       ? `<div style="margin-top:4px;padding-top:4px;border-top:1px dashed #e2e8f0;font-size:11.5px;color:#475569;display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-           <span>🌡️ ${t.temperatureC ?? '-'}°C · 🌧️ ${t.precipitationMm ?? 0} มม.</span>
-           <span>ดิน: ${t.soilMoistureVwc ?? '-'} m³/m³</span>
+           <span>🌡️ ${this.escHtml(t.temperatureC ?? '-')}°C · 🌧️ ${this.escHtml(t.precipitationMm ?? 0)} มม.</span>
+           <span>ดิน: ${this.escHtml(t.soilMoistureVwc ?? '-')} m³/m³</span>
          </div>`
       : '';
 
     popupEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
-        <span style="font-weight:700;font-size:14.5px;color:#14532d;">แปลง ${p.plot_code}</span>
+        <span style="font-weight:700;font-size:14.5px;color:#14532d;">แปลง ${this.escHtml(p.plot_code || '-')}</span>
         <span style="font-size:10.5px;background:rgba(14,165,233,0.14);color:#0369a1;padding:2px 8px;border-radius:999px;font-weight:700;">${satBadge}</span>
       </div>
       <div style="background:#f8fafc;border:1px solid #e2e8f0;padding:7px 9px;border-radius:8px;margin-bottom:7px;font-size:12.5px;">
@@ -266,9 +315,9 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
       </div>
       <div style="font-size:13px;color:#334155;line-height:1.5;">
         พื้นที่: <b>${Number(p.area_rai || 0).toFixed(2)} ไร่</b><br>
-        พันธุ์: <b>${p.variety_name || '-'}</b><br>
+        พันธุ์: <b>${this.escHtml(p.variety_name || '-')}</b><br>
         เป้าหมาย: <b>${p.target_tons ? Number(p.target_tons).toFixed(1) + ' ตัน' : '-'}</b><br>
-        สถานะ: <b>${p.plot_status || '-'}</b>
+        สถานะ: <b>${this.escHtml(p.plot_status || '-')}</b>
       </div>
       <button type="button" class="fp-popup-btn" style="margin-top:8px;width:100%;padding:7px 10px;border:none;border-radius:8px;background:#1f6d45;color:#fff;font-weight:700;cursor:pointer;">
         ดูรายละเอียดแปลง →
@@ -316,9 +365,10 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
 
         // If user clicks a plot before batch telemetry arrived, fetch single point immediately
         marker.on('popupopen', async () => {
-          if (this.getTelemetry(p)) return;
+          if (this.destroyed || this.getTelemetry(p)) return;
           try {
             const live = await this.api.getSatellitePoint(lat, lng);
+            if (this.destroyed) return;
             this.telemetryMap.update((cur) => ({ ...cur, [String(p.plot_id)]: live }));
             marker.setPopupContent(this.buildPopupElement(p, live));
             if (this.viewMode() === 'ndvi' && live.ndviColor) {
@@ -327,7 +377,9 @@ export class FarmerMap implements AfterViewInit, OnDestroy {
               marker.setStyle({ fillColor: live.moistureColor });
             }
           } catch {
-            // Keep existing popup content if external fetch fails
+            if (!this.destroyed) {
+              marker.setPopupContent(this.buildPopupElement(p, null, true));
+            }
           }
         });
       }

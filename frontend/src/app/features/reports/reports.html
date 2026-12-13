@@ -93,7 +93,7 @@
           </thead>
           <tbody>
             <tr *ngFor="let a of filteredAssessments()" class="table-row clickable" (click)="viewPlot(a.plot_id)">
-              <td class="date-col">{{ a.created_at | date:'shortDate' }}<br><span class="time">{{ a.created_at | date:'shortTime' }}</span></td>
+              <td class="date-col">{{ a.created_at | date:'dd/MM/yyyy':'+0700' }}<br><span class="time">{{ a.created_at | date:'HH:mm':'+0700' }} น.</span></td>
               <td>Farmer ID: {{ a.farmer_id }}<br>Plot ID: {{ a.plot_id }}</td>
               <td class="ph-val">{{ a.ph_value != null ? (a.ph_value | number:'1.1-2') : '-' }}</td>
               <td class="chem-val">{{ a.organic_matter ?? '-' }}% / {{ a.phosphorus ?? '-' }} / {{ a.potassium ?? '-' }}</td>

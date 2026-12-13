@@ -84,21 +84,23 @@ router.get('/soil/buriram-series', (req, res) => {
   const district = (req.query.district || '').trim();
   const subdistrict = (req.query.subdistrict || '').trim();
 
-  let matchedSeries = BURIRAM_SOIL_SERIES[0]; // Default fallback: Suk (Satuk series)
+  let matchedSeries = null;
 
   // 1. Try matching by subdistrict first (most accurate)
   if (subdistrict) {
-    const foundSub = BURIRAM_SOIL_SERIES.find(s =>
+    matchedSeries = BURIRAM_SOIL_SERIES.find(s =>
       s.matchKeywords.some(kw => subdistrict.includes(kw) || kw.includes(subdistrict))
-    );
-    if (foundSub) matchedSeries = foundSub;
+    ) || null;
   }
-  // 2. If subdistrict did not match, try matching by district
-  else if (district) {
-    const foundDist = BURIRAM_SOIL_SERIES.find(s =>
+  // 2. If subdistrict did not match, fall back to matching by district
+  if (!matchedSeries && district) {
+    matchedSeries = BURIRAM_SOIL_SERIES.find(s =>
       s.matchKeywords.some(kw => district.includes(kw) || kw.includes(district))
-    );
-    if (foundDist) matchedSeries = foundDist;
+    ) || null;
+  }
+  // 3. Final fallback: Suk (Satuk series)
+  if (!matchedSeries) {
+    matchedSeries = BURIRAM_SOIL_SERIES[0];
   }
 
   const locationLabel = [

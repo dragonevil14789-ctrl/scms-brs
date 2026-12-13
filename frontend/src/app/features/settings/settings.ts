@@ -1,4 +1,4 @@
-import { Component, signal, OnInit, inject } from '@angular/core';
+import { Component, signal, OnInit, OnDestroy, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AuthService } from '../../services/api/auth.service';
@@ -13,13 +13,17 @@ import { ManagedUser, RoleOption } from '../../models/api.models';
   templateUrl: './settings.html',
   standalone: true,
 })
-export class Settings implements OnInit {
+export class Settings implements OnInit, OnDestroy {
   private authService = inject(AuthService);
   private userService = inject(UserService);
   private confirmDialog = inject(ConfirmDialogService);
 
-  isAdmin = this.authService.getStoredUser()?.role === 'ADMIN';
-  currentUserId = this.authService.getStoredUser()?.userId ?? null;
+  get isAdmin(): boolean {
+    return this.authService.getStoredUser()?.role === 'ADMIN';
+  }
+  get currentUserId(): number | null {
+    return this.authService.getStoredUser()?.userId ?? null;
+  }
   users = signal<ManagedUser[]>([]);
   roleOptions = signal<RoleOption[]>([]);
   availableZones = signal<string[]>([]);
@@ -59,9 +63,17 @@ export class Settings implements OnInit {
 
   toasts = signal<{ id: number; type: 'success' | 'error'; text: string }[]>([]);
   private toastSeq = 0;
+  private toastTimers = new Set<ReturnType<typeof setTimeout>>();
 
   ngOnInit() {
     if (this.isAdmin) this.loadUsers();
+  }
+
+  ngOnDestroy() {
+    for (const timer of this.toastTimers) {
+      clearTimeout(timer);
+    }
+    this.toastTimers.clear();
   }
 
   async loadUsers() {
@@ -315,7 +327,11 @@ export class Settings implements OnInit {
   pushToast(type: 'success' | 'error', text: string) {
     const id = ++this.toastSeq;
     this.toasts.update((list) => [...list, { id, type, text }]);
-    setTimeout(() => this.dismissToast(id), 4000);
+    const timer = setTimeout(() => {
+      this.toastTimers.delete(timer);
+      this.dismissToast(id);
+    }, 4000);
+    this.toastTimers.add(timer);
   }
 
   dismissToast(id: number) {

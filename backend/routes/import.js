@@ -13,26 +13,35 @@ const {
 
 const router = express.Router();
 
-// Helper to safely ensure IMPORT_LOGS table exists
+// Helper to safely ensure IMPORT_LOGS table exists (shared in-flight Promise prevents concurrent DDL races)
+let importLogsSchemaPromise = null;
 async function ensureImportLogsTable(pool) {
-  await pool.request().query(`
-    IF OBJECT_ID('dbo.IMPORT_LOGS', 'U') IS NULL
-    CREATE TABLE dbo.IMPORT_LOGS (
-        ImportID INT IDENTITY(1,1) PRIMARY KEY,
-        BatchID NVARCHAR(50) NOT NULL,
-        FileName NVARCHAR(255) NOT NULL,
-        FileSize INT NULL,
-        TotalRows INT NOT NULL,
-        InsertedFarmers INT DEFAULT 0,
-        UpdatedFarmers INT DEFAULT 0,
-        InsertedPlots INT DEFAULT 0,
-        UpdatedPlots INT DEFAULT 0,
-        UpsertedCultivations INT DEFAULT 0,
-        ImportedBy NVARCHAR(100) NULL,
-        Status NVARCHAR(50) DEFAULT 'Success',
-        CreatedAt DATETIME2(0) DEFAULT SYSDATETIME()
-    );
-  `);
+  if (!importLogsSchemaPromise) {
+    importLogsSchemaPromise = (async () => {
+      await pool.request().query(`
+        IF OBJECT_ID('dbo.IMPORT_LOGS', 'U') IS NULL
+        CREATE TABLE dbo.IMPORT_LOGS (
+            ImportID INT IDENTITY(1,1) PRIMARY KEY,
+            BatchID NVARCHAR(50) NOT NULL,
+            FileName NVARCHAR(255) NOT NULL,
+            FileSize INT NULL,
+            TotalRows INT NOT NULL,
+            InsertedFarmers INT DEFAULT 0,
+            UpdatedFarmers INT DEFAULT 0,
+            InsertedPlots INT DEFAULT 0,
+            UpdatedPlots INT DEFAULT 0,
+            UpsertedCultivations INT DEFAULT 0,
+            ImportedBy NVARCHAR(100) NULL,
+            Status NVARCHAR(50) DEFAULT 'Success',
+            CreatedAt DATETIME2(0) DEFAULT SYSUTCDATETIME()
+        );
+      `);
+    })().catch((err) => {
+      importLogsSchemaPromise = null;
+      throw err;
+    });
+  }
+  return importLogsSchemaPromise;
 }
 
 // Column aliases mapping
@@ -193,7 +202,7 @@ router.get('/import/template', (req, res) => {
 });
 
 // ── POST /api/import/preview ─────────────────────────────────────────────
-router.post('/import/preview', authRequired, asyncHandler(async (req, res) => {
+router.post('/import/preview', authRequired, requireRole('ADMIN', 'MANAGER', 'STAFF'), asyncHandler(async (req, res) => {
   const { base64, sheetName } = req.body;
   if (!base64) {
     return res.status(400).json({ error: 'กรุณาอัปโหลดไฟล์ Excel' });
@@ -358,7 +367,12 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
       seasonYear: norm.season_year ? String(norm.season_year).trim() : defaultSeasonYear,
       targetYield: parseFloat(norm.target_yield) || 15.0,
       targetTons: parseFloat(norm.target_tons) || ((parseFloat(norm.area_rai) || 0) * 15.0),
-      cutGroup: norm.cut_group ? String(norm.cut_group).trim() : null
+      cutGroup: norm.cut_group ? String(norm.cut_group).trim() : null,
+      ph_value: norm.ph_value,
+      organic_matter: norm.organic_matter,
+      nitrogen: norm.nitrogen,
+      phosphorus: norm.phosphorus,
+      potassium: norm.potassium
     });
   }
 
@@ -399,7 +413,7 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
                 ZoneCode = COALESCE(@zone, ZoneCode),
                 SectionCode = COALESCE(@section, SectionCode),
                 RouteNo = COALESCE(@route, RouteNo),
-                UpdatedAt = SYSDATETIME()
+                UpdatedAt = SYSUTCDATETIME()
             WHERE QuotaCode = @quota
           `);
         updatedFarmers++;
@@ -415,7 +429,7 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
         .query(`
           INSERT INTO FARMERS (QuotaCode, CitizenID, FullName, ZoneCode, SectionCode, RouteNo, CreatedAt)
           OUTPUT INSERTED.FarmerID
-          VALUES (@quota, @citizenId, @name, @zone, @section, @route, SYSDATETIME())
+          VALUES (@quota, @citizenId, @name, @zone, @section, @route, SYSUTCDATETIME())
         `);
       activeFarmerId = Number(insRes.recordset[0]?.FarmerID);
       insertedFarmers++;
@@ -451,9 +465,9 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
       const vIns = await pool.request()
         .input('vname', plot.varietyName)
         .query(`
-          INSERT INTO SUGARCANE_VARIETIES (VarietyCode, VarietyName)
-          VALUES (SUBSTRING(@vname, 1, 10), @vname);
-          SELECT SCOPE_IDENTITY() AS NewID;
+          INSERT INTO SUGARCANE_VARIETIES (VarietyName)
+          OUTPUT INSERTED.VarietyID AS NewID
+          VALUES (@vname);
         `);
       varietyId = vIns.recordset[0]?.NewID;
       if (varietyId) varietyCache.set(plot.varietyName.toLowerCase(), varietyId);
@@ -490,7 +504,7 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
                 DistanceFromFactoryKm = COALESCE(@dist, DistanceFromFactoryKm),
                 PlotStatus = COALESCE(@status, PlotStatus),
                 Ownership = COALESCE(@ownership, Ownership),
-                UpdatedAt = SYSDATETIME()
+                UpdatedAt = SYSUTCDATETIME()
             WHERE PlotID = @plotId
           `);
         updatedPlots++;
@@ -510,7 +524,7 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
         .input('ownership', plot.ownership)
         .query(`
           INSERT INTO FARM_PLOTS (PlotCode, FarmerID, AreaRai, Subdistrict, District, Province, Latitude, Longitude, DistanceFromFactoryKm, PlotStatus, Ownership, CreatedAt)
-          VALUES (@plotCode, @farmerId, @area, @subdistrict, @district, @province, @lat, @long, @dist, @status, @ownership, SYSDATETIME());
+          VALUES (@plotCode, @farmerId, @area, @subdistrict, @district, @province, @lat, @long, @dist, @status, @ownership, SYSUTCDATETIME());
           SELECT SCOPE_IDENTITY() AS NewPlotID;
         `);
       currentPlotId = insP.recordset[0]?.NewPlotID;
@@ -541,7 +555,7 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
                   TargetYieldPerRai = @yield,
                   TargetTons = @tons,
                   CutGroup = COALESCE(@cutGroup, CutGroup),
-                  UpdatedAt = SYSDATETIME()
+                  UpdatedAt = SYSUTCDATETIME()
               WHERE PlotID = @plotId AND SeasonYear = @season
             `);
           upsertedCultivations++;
@@ -557,7 +571,7 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
           .input('cutGroup', plot.cutGroup)
           .query(`
             INSERT INTO CULTIVATIONS (PlotID, SeasonYear, VarietyID, PlantingDate, TargetYieldPerRai, TargetTons, CutGroup, IsGradeA, CreatedAt)
-            VALUES (@plotId, @season, @varietyId, @plantingDate, @yield, @tons, @cutGroup, 0, SYSDATETIME())
+            VALUES (@plotId, @season, @varietyId, @plantingDate, @yield, @tons, @cutGroup, 0, SYSUTCDATETIME())
           `);
         upsertedCultivations++;
       }
@@ -600,7 +614,7 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
     .input('user', currentUser)
     .query(`
       INSERT INTO dbo.IMPORT_LOGS (BatchID, FileName, FileSize, TotalRows, InsertedFarmers, UpdatedFarmers, InsertedPlots, UpdatedPlots, UpsertedCultivations, ImportedBy, Status, CreatedAt)
-      VALUES (@batchId, @filename, @filesize, @totalRows, @insF, @updF, @insP, @updP, @updC, @user, 'Success', SYSDATETIME())
+      VALUES (@batchId, @filename, @filesize, @totalRows, @insF, @updF, @insP, @updP, @updC, @user, 'Success', SYSUTCDATETIME())
     `);
 
   res.json({
@@ -619,7 +633,7 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
 }));
 
 // ── GET /api/import/history ──────────────────────────────────────────────
-router.get('/import/history', authRequired, asyncHandler(async (req, res) => {
+router.get('/import/history', authRequired, requireRole('ADMIN', 'MANAGER', 'STAFF'), asyncHandler(async (req, res) => {
   const pool = await poolPromise;
   await ensureImportLogsTable(pool);
   await ensureCitizenIdSchema(pool);
