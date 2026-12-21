@@ -31,7 +31,12 @@ router.get('/farmers', authRequired, requireRole('ADMIN', 'MANAGER', 'STAFF'), a
   const district = String(req.query.district || '').trim();
   const subdistrict = String(req.query.subdistrict || '').trim();
   const caneType = String(req.query.caneType || '').trim();
-  const citizenStatus = String(req.query.citizenStatus || '').trim(); // 'registered' | 'unregistered'
+  const citizenStatus = String(req.query.citizenStatus || '').trim();
+  const sort = String(req.query.sort || '').trim(); // '' | 'latest' | 'oldest'
+  const orderInner = sort === 'latest' ? 'FarmerID DESC' : sort === 'oldest' ? 'FarmerID ASC'
+    : 'CASE WHEN CitizenID IS NOT NULL THEN 0 ELSE 1 END, TotalAreaRai DESC, FullName';
+  const orderOuter = sort === 'latest' ? 'pf.FarmerID DESC' : sort === 'oldest' ? 'pf.FarmerID ASC'
+    : 'CASE WHEN pf.CitizenID IS NOT NULL THEN 0 ELSE 1 END, pf.TotalAreaRai DESC, pf.FullName'; // 'registered' | 'unregistered'
 
   const pool = await poolPromise;
   await ensureCitizenIdSchema(pool);
@@ -91,7 +96,7 @@ router.get('/farmers', authRequired, requireRole('ADMIN', 'MANAGER', 'STAFF'), a
     paged_farmers AS (
       SELECT *, COUNT(*) OVER() AS TotalCount
       FROM matched_farmers
-      ORDER BY CASE WHEN CitizenID IS NOT NULL THEN 0 ELSE 1 END, TotalAreaRai DESC, FullName
+      ORDER BY ${orderInner}
       OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
     ),
     paged_plots AS (
@@ -146,7 +151,7 @@ router.get('/farmers', authRequired, requireRole('ADMIN', 'MANAGER', 'STAFF'), a
       pf.TotalCount
     FROM paged_farmers pf
     LEFT JOIN paged_totals pt ON pt.FarmerID = pf.FarmerID
-    ORDER BY CASE WHEN pf.CitizenID IS NOT NULL THEN 0 ELSE 1 END, pf.TotalAreaRai DESC, pf.FullName
+    ORDER BY ${orderOuter}
   `);
 
   const farmers = result.recordset;

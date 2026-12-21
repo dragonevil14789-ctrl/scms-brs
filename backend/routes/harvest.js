@@ -91,6 +91,26 @@ router.get('/harvesting/schedule', authRequired, asyncHandler(async (req, res) =
     request.input('ownFarmerId', req.user.farmerId);
     filters.push('p.FarmerID = @ownFarmerId');
   }
+  // ตัวกรองเพิ่มเติม: ช่วงวันกำหนดเก็บเกี่ยว / กลุ่มตัด / เรียงลำดับ
+  const scheduledExpr = 'COALESCE(h.ConfirmedDate, DATEADD(YEAR, 1, lc.PlantingDate))';
+  const isIsoDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+  if (isIsoDate(req.query.dateFrom)) {
+    request.input('dateFrom', String(req.query.dateFrom));
+    filters.push(`${scheduledExpr} >= CAST(@dateFrom AS DATE)`);
+  }
+  if (isIsoDate(req.query.dateTo)) {
+    request.input('dateTo', String(req.query.dateTo));
+    filters.push(`${scheduledExpr} < DATEADD(DAY, 1, CAST(@dateTo AS DATE))`);
+  }
+  const cutGroup = String(req.query.cutGroup || '').trim();
+  if (cutGroup) {
+    request.input('cutGroup', cutGroup);
+    filters.push('lc.CutGroup = @cutGroup');
+  }
+  const sort = String(req.query.sort || '').trim(); // '' | 'latest' | 'oldest'
+  const orderBy = sort === 'latest' ? 'p.PlotID DESC'
+    : sort === 'oldest' ? 'p.PlotID ASC'
+    : `${scheduledExpr} ASC, lc.TargetTons DESC`;
   const ownerFilter = `WHERE ${filters.join(' AND ')}`;
 
   const result = await request.query(`
@@ -126,7 +146,7 @@ router.get('/harvesting/schedule', authRequired, asyncHandler(async (req, res) =
       ORDER BY ConfirmedDate DESC, HarvestID DESC
     ) h
     ${ownerFilter}
-    ORDER BY COALESCE(h.ConfirmedDate, DATEADD(YEAR, 1, lc.PlantingDate)) ASC, lc.TargetTons DESC
+    ORDER BY ${orderBy}
     OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
   `);
 
@@ -140,6 +160,22 @@ router.get('/harvesting/schedule', authRequired, asyncHandler(async (req, res) =
   });
 }));
 
+// GET /api/harvesting/cut-groups -> รายการกลุ่มตัดสำหรับตัวกรอง
+router.get('/harvesting/cut-groups', authRequired, asyncHandler(async (req, res) => {
+  const pool = await poolPromise;
+  const result = await pool.request().input('buriram', BURIRAM_PROVINCE).query(`
+    SELECT DISTINCT LTRIM(RTRIM(lc.CutGroup)) AS cut_group
+    FROM FARM_PLOTS p
+    CROSS APPLY (
+      SELECT TOP 1 c.CutGroup FROM CULTIVATIONS c
+      WHERE c.PlotID = p.PlotID
+      ORDER BY c.SeasonYear DESC, c.CultivationID DESC
+    ) lc
+    WHERE p.Province = @buriram AND lc.CutGroup IS NOT NULL AND LTRIM(RTRIM(lc.CutGroup)) <> ''
+    ORDER BY cut_group
+  `);
+  res.json(result.recordset.map((row) => row.cut_group));
+}));
 // GET /api/plots/:plot_id/harvest -> full HARVEST_RECORDS detail for a plot,
 // including the 3-level LD assessment (manager/section/farmer) preserved
 // from the source data (STEP 12).

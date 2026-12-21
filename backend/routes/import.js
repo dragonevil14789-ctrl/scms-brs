@@ -660,4 +660,9 @@ router.get('/import/history', authRequired, requireRole('ADMIN', 'MANAGER', 'STA
   res.json(result.recordset);
 }));
 
+
+
+// ลงทะเบียนเกษตรกรด้วยมือ (หลายแปลง)
+router.use(require('./manualRegister'));
+
 module.exports = router;

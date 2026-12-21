@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, signal, computed, inject } from '@angular/core';
+import { Component, OnInit, OnDestroy, signal, computed, inject, effect, untracked } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
@@ -56,6 +56,19 @@ export class FarmerWizard implements OnInit, OnDestroy {
   reqStatus = signal<string>('');
   reqZone = signal<string>('');
   reqUrgentOnly = signal<boolean>(false);
+
+  // ดรอปดาวน์เรียงลำดับคำขอ: ล่าสุด / เก่าสุด
+  reqSortOrder = signal<'' | 'latest' | 'oldest'>('');
+  private reqLatestSortEffect = effect(() => {
+    const order = this.reqSortOrder();
+    const items = this.reqItems() as any[];
+    if (!order || items.length < 2) return;
+    const dir = order === 'latest' ? -1 : 1;
+    const sorted = [...items].sort((a, b) => (this.reqTime(a) - this.reqTime(b)) * dir);
+    if (sorted.some((x, i) => x !== items[i])) {
+      untracked(() => (this.reqItems as any).set(sorted));
+    }
+  });
   reqMyZonesOnly = signal<boolean>(false);
   reviewNotes: Record<number, string> = {};
   draftPrices: Record<number, Record<number, number | null>> = {};
@@ -325,6 +338,19 @@ export class FarmerWizard implements OnInit, OnDestroy {
     } finally {
       this.pickingUpReqId.set(null);
     }
+  }
+
+  private reqTime(x: any): number {
+    const raw = x?.CreatedAt ?? x?.RequestedAt ?? x?.RequestDate ?? x?.created_at ?? x?.UpdatedAt;
+    const t = raw ? new Date(raw).getTime() : NaN;
+    return Number.isFinite(t) ? t : Number(x?.RequisitionID ?? x?.RequestID ?? x?.id ?? 0);
+  }
+
+  setReqSortOrder(v: string) {
+    const val: '' | 'latest' | 'oldest' = v === 'latest' || v === 'oldest' ? v : '';
+    this.reqSortOrder.set(val);
+    this.reqPage.set(1);
+    if (!val) this.loadRequisitions();
   }
 
   toggleReqUrgentOnly() {

@@ -43,6 +43,7 @@ export class Farmers implements OnInit, OnDestroy {
   selectedDistrict = '';
   selectedSubdistrict = '';
   selectedCaneType = '';
+  selectedSort = '';
   selectedCitizenStatus = '';
   private fetchRequestToken = 0;
 
@@ -178,6 +179,7 @@ export class Farmers implements OnInit, OnDestroy {
         district: this.selectedDistrict || undefined,
         subdistrict: this.selectedSubdistrict || undefined,
         caneType: this.selectedCaneType || undefined,
+        sort: this.selectedSort || undefined,
         citizenStatus: this.selectedCitizenStatus || undefined,
       });
       if (requestToken !== this.fetchRequestToken) return;
@@ -203,6 +205,7 @@ export class Farmers implements OnInit, OnDestroy {
     this.selectedDistrict = '';
     this.selectedSubdistrict = '';
     this.selectedCaneType = '';
+    this.selectedSort = '';
     this.selectedCitizenStatus = '';
     await this.fetchFilters();
     this.fetchFarmers(true);

@@ -78,6 +78,37 @@
     </div>
   </div>
 
+  <!-- ตัวกรอง: วันที่ / กลุ่มตัด / เรียงลำดับ -->
+  <div class="harvest-filter-bar glass-panel">
+    <label class="hf-field">
+      <span>กำหนดเก็บเกี่ยว ตั้งแต่</span>
+      <input type="date" [(ngModel)]="dateFrom" (change)="applyFilters()" />
+    </label>
+    <label class="hf-field">
+      <span>ถึงวันที่</span>
+      <input type="date" [(ngModel)]="dateTo" (change)="applyFilters()" />
+    </label>
+    <label class="hf-field">
+      <span>กลุ่มตัด</span>
+      <input list="hf-cut-groups" [(ngModel)]="cutGroup" (change)="applyFilters()" (keyup.enter)="applyFilters()" placeholder="ทุกกลุ่มตัด (พิมพ์เพื่อค้นหา)" />
+      <datalist id="hf-cut-groups">
+        <option *ngFor="let g of cutGroupOptions()" [value]="g"></option>
+      </datalist>
+    </label>
+    <label class="hf-field">
+      <span>เรียงลำดับ</span>
+      <select [(ngModel)]="sort" (change)="applyFilters()">
+        <option value="">ใกล้ถึงวันเก็บเกี่ยวก่อน</option>
+        <option value="latest">ข้อมูลล่าสุด</option>
+        <option value="oldest">ข้อมูลเก่าสุด</option>
+      </select>
+    </label>
+    <div class="hf-actions">
+      <button type="button" class="hf-clear" [class.is-active]="hasFilters" (click)="clearFilters()" [disabled]="!hasFilters">
+        <span class="hf-clear-icon">✕</span> ล้างตัวกรอง
+      </button>
+    </div>
+  </div>
   <div class="content-section glass-panel">
     <div *ngIf="isLoading()" class="loading-state">
       <div class="spinner"></div>

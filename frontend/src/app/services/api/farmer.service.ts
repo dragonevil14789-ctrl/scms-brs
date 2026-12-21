@@ -24,6 +24,7 @@ export class FarmerService {
     district?: string;
     subdistrict?: string;
     caneType?: string;
+    sort?: string;
     citizenStatus?: string;
   }): Promise<FarmersResponse> {
     let httpParams = new HttpParams();
@@ -34,6 +35,7 @@ export class FarmerService {
     if (params.district) httpParams = httpParams.set('district', params.district);
     if (params.subdistrict) httpParams = httpParams.set('subdistrict', params.subdistrict);
     if (params.caneType) httpParams = httpParams.set('caneType', params.caneType);
+    if (params.sort) httpParams = httpParams.set('sort', params.sort);
     if (params.citizenStatus) httpParams = httpParams.set('citizenStatus', params.citizenStatus);
     return firstValueFrom(this.http.get<FarmersResponse>(`${this.base}/farmers`, { params: httpParams }));
   }

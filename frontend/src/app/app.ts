@@ -55,6 +55,9 @@ export class App implements OnInit, OnDestroy {
     if (url.includes('/farmers') || url.includes('/plots')) {
       return { section: 'แปลง & ลูกไร่', title: 'ทะเบียนเกษตรกร & สุขภาพแปลงปลูก' };
     }
+    if (url.includes('/manual-register')) {
+      return { section: 'แปลง & ลูกไร่', title: 'ลงทะเบียนเกษตรกรใหม่' };
+    }
     if (url.includes('/import')) {
       return { section: 'แปลง & ลูกไร่', title: 'นำเข้าข้อมูลล็อตใหม่ผ่าน Excel' };
     }

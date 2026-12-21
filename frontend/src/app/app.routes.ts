@@ -9,6 +9,7 @@ import { MapView } from './features/map/map';
 import { Login } from './features/login/login';
 import { PlotDetail } from './features/plot-detail/plot-detail';
 import { Import } from './features/import/import';
+import { ManualRegister } from './features/manual-register/manual-register';
 import { authGuard } from './core/auth.guard';
 
 export const routes: Routes = [
@@ -17,6 +18,7 @@ export const routes: Routes = [
   { path: 'map', component: MapView, canActivate: [authGuard], title: 'แผนที่แปลงอ้อย GIS | SCMS-BRS' },
   { path: 'farmers', component: Farmers, canActivate: [authGuard], title: 'ทะเบียนเกษตรกรและแปลงอ้อย | SCMS-BRS' },
   { path: 'farmer-wizard', component: FarmerWizard, canActivate: [authGuard], title: 'ประเมินความเหมาะสมดิน | SCMS-BRS' },
+  { path: 'manual-register', component: ManualRegister, canActivate: [authGuard], title: 'ลงทะเบียนเกษตรกรใหม่ | SCMS-BRS' },
   { path: 'plots/:plotId', component: PlotDetail, canActivate: [authGuard], title: 'รายละเอียดแปลงอ้อย | SCMS-BRS' },
   { path: 'harvesting', component: Harvesting, canActivate: [authGuard], title: 'แผนการเก็บเกี่ยว | SCMS-BRS' },
   { path: 'import', component: Import, canActivate: [authGuard], title: 'นำเข้าข้อมูล Excel | SCMS-BRS' },

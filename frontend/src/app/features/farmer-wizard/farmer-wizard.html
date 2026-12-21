@@ -69,6 +69,16 @@
           <option *ngFor="let z of reqZones()" [value]="z">โซน {{ z }}</option>
         </select>
 
+        <select
+          class="zone-select"
+          [ngModel]="reqSortOrder()"
+          (ngModelChange)="setReqSortOrder($event)"
+          title="เรียงลำดับคำขอ"
+        >
+          <option value="">เรียงตามค่าเริ่มต้น</option>
+          <option value="latest">ข้อมูลล่าสุด</option>
+          <option value="oldest">ข้อมูลเก่าสุด</option>
+        </select>
         <button
           type="button"
           class="btn-refresh-feed"

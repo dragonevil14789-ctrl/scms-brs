@@ -65,6 +65,13 @@
         <option *ngFor="let caneType of caneTypes()" [value]="caneType">{{ caneType }}</option>
       </select>
     </label>
+    <label>เรียงลำดับ
+      <select [(ngModel)]="selectedSort" (change)="fetchFarmers(true)">
+        <option value="">ค่าเริ่มต้น</option>
+        <option value="latest">ข้อมูลล่าสุด</option>
+        <option value="oldest">ข้อมูลเก่าสุด</option>
+      </select>
+    </label>
     <div class="filter-actions"><button class="btn-glow" (click)="fetchFarmers(true)">ค้นหา</button><button
         class="btn-outline" (click)="resetFilters()">ล้าง</button></div>
   </section>

@@ -1,0 +1,221 @@
+<div class="mr-page">
+
+  <!-- ===== สำเร็จ ===== -->
+  <div class="mr-success" *ngIf="result() as r">
+    <div class="mr-success-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+    </div>
+    <h3>ลงทะเบียนสำเร็จ</h3>
+    <p>{{ r.message }}</p>
+    <div class="mr-actions center">
+      <button type="button" class="mr-btn primary" (click)="resetForm()">ลงทะเบียนรายต่อไป</button>
+      <a routerLink="/farmers" class="mr-btn ghost">ไปหน้าทะเบียนเกษตรกร</a>
+    </div>
+  </div>
+
+  <!-- ===== ฟอร์ม ===== -->
+  <form *ngIf="!result()" class="mr-form" (ngSubmit)="submit()" novalidate autocomplete="off">
+
+    <div class="mr-alert" *ngIf="errorMessage()">{{ errorMessage() }}</div>
+
+    <!-- 1. ข้อมูลเกษตรกร -->
+    <section class="mr-card">
+      <header class="mr-card-head">
+        <span class="mr-step">1</span>
+        <div>
+          <h3>ข้อมูลเกษตรกร</h3>
+          <p>ชื่อ-นามสกุล เลขบัตรประชาชน และเบอร์ติดต่อ</p>
+        </div>
+      </header>
+
+      <div class="mr-grid">
+        <label class="mr-field">
+          <span>คำนำหน้า</span>
+          <select name="prefix" [(ngModel)]="form.prefix">
+            <option *ngFor="let p of prefixes" [value]="p">{{ p }}</option>
+          </select>
+        </label>
+
+        <label class="mr-field" [class.invalid]="showErr('firstName')">
+          <span>ชื่อ <b>*</b></span>
+          <input name="firstName" [(ngModel)]="form.firstName" placeholder="เช่น ยุพิน" />
+          <small *ngIf="showErr('firstName')">{{ errors['firstName'] }}</small>
+        </label>
+
+        <label class="mr-field" [class.invalid]="showErr('lastName')">
+          <span>นามสกุล <b>*</b></span>
+          <input name="lastName" [(ngModel)]="form.lastName" placeholder="เช่น จำปาศรี" />
+          <small *ngIf="showErr('lastName')">{{ errors['lastName'] }}</small>
+        </label>
+
+        <label class="mr-field span-2" [class.invalid]="showErr('citizenId')">
+          <span>เลขบัตรประชาชน 13 หลัก <b>*</b></span>
+          <input
+            #cidInput
+            name="citizenId"
+            inputmode="numeric"
+            maxlength="13"
+            [ngModel]="form.citizenId"
+            (ngModelChange)="setDigits('citizenId', $event, 13, cidInput)"
+            placeholder="ตัวเลข 13 หลัก ไม่ต้องใส่ขีด"
+          />
+          <small class="hint" *ngIf="form.citizenId && !showErr('citizenId')">
+            {{ formatCitizenId(form.citizenId) }} · {{ form.citizenId.length }}/13
+          </small>
+          <small *ngIf="showErr('citizenId')">{{ errors['citizenId'] }}</small>
+        </label>
+
+        <label class="mr-field" [class.invalid]="showErr('phone')">
+          <span>เบอร์โทร <b>*</b></span>
+          <input
+            #phoneInput
+            name="phone"
+            type="tel"
+            inputmode="numeric"
+            maxlength="10"
+            [ngModel]="form.phone"
+            (ngModelChange)="setDigits('phone', $event, 10, phoneInput)"
+            placeholder="เช่น 0812345678"
+          />
+          <small *ngIf="showErr('phone')">{{ errors['phone'] }}</small>
+        </label>
+      </div>
+    </section>
+
+    <!-- 2. ข้อมูลโควตา -->
+    <section class="mr-card">
+      <header class="mr-card-head">
+        <span class="mr-step">2</span>
+        <div>
+          <h3>ข้อมูลโควตา</h3>
+          <p>เลขโควตาและเขตส่งเสริมของเกษตรกร</p>
+        </div>
+      </header>
+
+      <div class="mr-grid">
+        <label class="mr-field" [class.invalid]="showErr('quotaCode')">
+          <span>เลขโควตา <b>*</b></span>
+          <input name="quotaCode" [(ngModel)]="form.quotaCode" placeholder="เช่น 0000344789" />
+          <small *ngIf="showErr('quotaCode')">{{ errors['quotaCode'] }}</small>
+        </label>
+
+        <label class="mr-field">
+          <span>โซน</span>
+          <input name="zoneCode" [(ngModel)]="form.zoneCode" placeholder="เช่น 10.1" />
+        </label>
+
+        <label class="mr-field">
+          <span>ส่วน</span>
+          <input name="sectionCode" [(ngModel)]="form.sectionCode" placeholder="เช่น P2" />
+        </label>
+
+        <label class="mr-field">
+          <span>รูท</span>
+          <input name="routeNo" type="number" min="0" [(ngModel)]="form.routeNo" placeholder="เช่น 5" />
+        </label>
+      </div>
+    </section>
+
+    <!-- 3. แปลงอ้อย (หลายแปลง) -->
+    <section class="mr-card">
+      <header class="mr-card-head">
+        <span class="mr-step">3</span>
+        <div>
+          <h3>
+            ข้อมูลแปลงอ้อย
+            <em *ngIf="plots.length; else noPlotLabel">({{ plots.length }} แปลง · รวม {{ totalArea | number:'1.0-2' }} ไร่)</em>
+            <ng-template #noPlotLabel><em>(ไม่บังคับ)</em></ng-template>
+          </h3>
+          <p>เพิ่มได้หลายแปลง แปลงใหม่จะคัดลอกชนิด พันธุ์ ปี และที่ตั้งจากแปลงก่อนหน้าให้</p>
+        </div>
+      </header>
+
+      <datalist id="mr-varieties">
+        <option *ngFor="let v of varieties()" [value]="v"></option>
+      </datalist>
+
+      <div class="mr-empty" *ngIf="plots.length === 0">
+        ยังไม่มีแปลง กด “+ เพิ่มแปลง” ด้านล่างเพื่อเริ่มเพิ่ม หรือบันทึกเฉพาะข้อมูลเกษตรกรก่อนก็ได้
+      </div>
+
+      <div class="mr-plot" *ngFor="let p of plots; let i = index; trackBy: trackByIndex">
+        <div class="mr-plot-head">
+          <strong>แปลงที่ {{ i + 1 }}</strong>
+          <button type="button" class="mr-btn-remove" (click)="removePlot(i)">ลบแปลงนี้</button>
+        </div>
+
+        <div class="mr-grid">
+          <label class="mr-field span-2" [class.invalid]="showErr('p' + i + '.plotCode')">
+            <span>รหัสแปลง (Intech) <b>*</b></span>
+            <input [name]="'plotCode' + i" [(ngModel)]="p.plotCode" placeholder="เช่น 03-0000344789-9001" />
+            <small *ngIf="showErr('p' + i + '.plotCode')">{{ errors['p' + i + '.plotCode'] }}</small>
+          </label>
+
+          <label class="mr-field" [class.invalid]="showErr('p' + i + '.areaRai')">
+            <span>พื้นที่ (ไร่) <b>*</b></span>
+            <input [name]="'areaRai' + i" type="number" min="0" step="0.01" [(ngModel)]="p.areaRai" placeholder="เช่น 15.96" />
+            <small *ngIf="showErr('p' + i + '.areaRai')">{{ errors['p' + i + '.areaRai'] }}</small>
+          </label>
+
+          <label class="mr-field">
+            <span>ชนิดอ้อย</span>
+            <select [name]="'caneType' + i" [(ngModel)]="p.sugarcaneTypeId">
+              <option [ngValue]="null">— ไม่ระบุ —</option>
+              <option *ngFor="let t of caneTypes()" [ngValue]="t.id">{{ t.name || t.code }}</option>
+            </select>
+            <small class="hint" *ngIf="optionsError()">โหลดรายการชนิดอ้อยไม่ได้</small>
+          </label>
+
+          <label class="mr-field" [class.invalid]="showErr('p' + i + '.varietyName')">
+            <span>พันธุ์อ้อย <b>*</b></span>
+            <input [name]="'variety' + i" list="mr-varieties" [(ngModel)]="p.varietyName" />
+            <small *ngIf="showErr('p' + i + '.varietyName')">{{ errors['p' + i + '.varietyName'] }}</small>
+          </label>
+
+          <label class="mr-field" [class.invalid]="showErr('p' + i + '.seasonYear')">
+            <span>ปีฤดูการผลิต <b>*</b></span>
+            <input [name]="'season' + i" [(ngModel)]="p.seasonYear" placeholder="2568/2569" />
+            <small *ngIf="showErr('p' + i + '.seasonYear')">{{ errors['p' + i + '.seasonYear'] }}</small>
+          </label>
+
+          <label class="mr-field">
+            <span>วันปลูก</span>
+            <input [name]="'plantingDate' + i" type="date" [(ngModel)]="p.plantingDate" />
+          </label>
+
+          <label class="mr-field">
+            <span>ตำบล</span>
+            <input [name]="'subdistrict' + i" [(ngModel)]="p.subdistrict" placeholder="เช่น หัวฝาย" />
+          </label>
+
+          <label class="mr-field">
+            <span>อำเภอ</span>
+            <input [name]="'district' + i" [(ngModel)]="p.district" placeholder="เช่น บ้านด่าน" />
+          </label>
+
+          <label class="mr-field">
+            <span>จังหวัด</span>
+            <input [name]="'province' + i" [(ngModel)]="p.province" />
+          </label>
+
+          <label class="mr-field">
+            <span>กรรมสิทธิ์ที่ดิน</span>
+            <select [name]="'ownership' + i" [(ngModel)]="p.ownership">
+              <option *ngFor="let o of ownerships" [value]="o">{{ o }}</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <button type="button" class="mr-btn-add" (click)="addPlot()">+ เพิ่มแปลง</button>
+    </section>
+
+    <div class="mr-actions">
+      <button type="button" class="mr-btn ghost" (click)="resetForm()" [disabled]="isSubmitting()">ล้างฟอร์ม</button>
+      <button type="submit" class="mr-btn primary" [disabled]="isSubmitting()">
+        {{ isSubmitting() ? 'กำลังบันทึก...' : 'บันทึกการลงทะเบียน' }}
+      </button>
+    </div>
+  </form>
+</div>
+
