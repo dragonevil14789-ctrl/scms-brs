@@ -860,6 +860,9 @@ router.patch('/requisitions/:id/pickup', authRequired, asyncHandler(async (req, 
   if (pickedUp && currentStatus !== 'APPROVED' && currentStatus !== 'PICKED_UP') {
     throw new AppError('สามารถบันทึกเข้ารับของได้เฉพาะคำขอที่อนุมัติแล้วเท่านั้น', 409);
   }
+  if (!pickedUp && currentStatus !== 'PICKED_UP') {
+    throw new AppError('ย้อนสถานะได้เฉพาะคำขอที่บันทึกรับของแล้วเท่านั้น', 409);
+  }
 
   const staffRes = await pool.request().input('uid', Number(req.user.userId)).query(
     'SELECT FullName, Username FROM USERS WHERE UserID = @uid'

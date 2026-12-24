@@ -10,6 +10,31 @@ const { matchVarieties } = require('../utils/soil/varieties');
 
 const router = express.Router();
 
+// ช่วงค่าดินที่รับได้ ตรงกับ CHECK ของตาราง SOIL_TESTS
+const SOIL_INPUT_RULES = [
+  ['ph_value', 'pH', 0, 14],
+  ['organic_matter', 'อินทรียวัตถุ', 0, Infinity],
+  ['nitrogen', 'ไนโตรเจน', 0, Infinity],
+  ['phosphorus', 'ฟอสฟอรัส', 0, Infinity],
+  ['potassium', 'โพแทสเซียม', 0, Infinity],
+];
+
+/** ตรวจค่าดินก่อนประเมิน: ต้องเป็นตัวเลขในช่วงที่กำหนด และต้องมีค่าที่ใช้ประเมินได้อย่างน้อย 1 ค่า */
+function validateSoilInput(body) {
+  const isBlank = (v) => v === undefined || v === null || String(v).trim() === '';
+  for (const [key, label, min, max] of SOIL_INPUT_RULES) {
+    if (isBlank(body[key])) continue;
+    const value = Number(body[key]);
+    if (!Number.isFinite(value)) throw new AppError(`ค่า ${label} ต้องเป็นตัวเลข`, 400);
+    if (value < min || value > max) {
+      throw new AppError(max === Infinity ? `ค่า ${label} ต้องไม่ติดลบ` : `ค่า ${label} ต้องอยู่ระหว่าง ${min}-${max}`, 400);
+    }
+  }
+  if (['ph_value', 'organic_matter', 'phosphorus', 'potassium'].every((key) => isBlank(body[key]))) {
+    throw new AppError('กรุณากรอกค่าดินอย่างน้อย 1 ค่าก่อนประเมิน', 400);
+  }
+}
+
 const CANE_PRICE_PER_TON = 1000; // unchanged from the original wizard economics (not a suitability threshold)
 
 // GET /api/plots/:plot_id/suitability -> latest assessment + its recommendations
@@ -295,6 +320,7 @@ router.delete('/suitability/:assessment_id', authRequired, asyncHandler(async (r
 // No suitability threshold is hard-coded here — see services/suitabilityEngine.js.
 router.post('/recommendation/calculate', authRequired, asyncHandler(async (req, res) => {
   const { plot_id, plot_ids, ph_value, organic_matter, nitrogen, phosphorus, potassium, source } = req.body || {};
+  validateSoilInput(req.body || {});
 
   let rawPlotIds = [];
   if (Array.isArray(plot_ids) && plot_ids.length > 0) {

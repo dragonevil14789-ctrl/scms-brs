@@ -1,6 +1,6 @@
 const express = require('express');
 const xlsx = require('xlsx');
-const { poolPromise } = require('../db');
+const { sql, poolPromise } = require('../db');
 const { authRequired } = require('../middleware/authRequired');
 const { requireRole } = require('../middleware/requireRole');
 const { asyncHandler } = require('../utils/asyncHandler');
@@ -84,6 +84,12 @@ function normalizeHeaders(rawRow) {
       const cleanKey = String(rawKey).trim().toLowerCase().replace(/\s+/g, '');
       const matched = aliasList.some(alias => {
         const cleanAlias = alias.toLowerCase().replace(/\s+/g, '');
+        // ชื่อย่อ 1-2 ตัวอักษร (n, p, k, ph, om) ต้องตรงทั้งคำ เช่น "N" หรือ "N (ppm)"
+        // ไม่อย่างนั้น "n" จะไปตรงกับ "เลขแปลงintech" หรือ "Long" แล้วได้ค่าดินปลอม
+        if (/^[a-z]{1,2}$/.test(cleanAlias)) {
+          return cleanKey === cleanAlias
+            || (cleanKey.startsWith(cleanAlias) && !/[a-z0-9_]/.test(cleanKey[cleanAlias.length]));
+        }
         return cleanKey === cleanAlias || cleanKey.includes(cleanAlias);
       });
       if (matched && rawRow[rawKey] !== undefined) {
@@ -320,86 +326,111 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
   let updatedPlots = 0;
   let upsertedCultivations = 0;
 
-  // Cache varieties to minimize queries
-  const varietyCache = new Map();
-  const vResult = await pool.request().query('SELECT VarietyID, VarietyName FROM SUGARCANE_VARIETIES');
-  vResult.recordset.forEach(v => {
-    varietyCache.set(v.VarietyName.trim().toLowerCase(), v.VarietyID);
-  });
+  // นำเข้าทั้งไฟล์ใน transaction เดียว ถ้ามีแถวใดผิดจะย้อนกลับทั้งหมด ไม่บันทึกค้างครึ่งไฟล์
+  const tx = new sql.Transaction(pool);
+  await tx.begin();
+  const db = { request: () => new sql.Request(tx) };
+  try {
+    // Cache varieties to minimize queries
+    const varietyCache = new Map();
+    const vResult = await db.request().query('SELECT VarietyID, VarietyName FROM SUGARCANE_VARIETIES');
+    vResult.recordset.forEach(v => {
+      varietyCache.set(v.VarietyName.trim().toLowerCase(), v.VarietyID);
+    });
 
-  // Group farmers by QuotaCode
-  const farmersMap = new Map();
-  const plotsList = [];
+    // Group farmers by QuotaCode
+    const farmersMap = new Map();
+    const plotsList = [];
 
-  for (const row of rawRows) {
-    const norm = normalizeHeaders(row);
-    const quotaCode = norm.quota_code ? String(norm.quota_code).trim() : null;
-    const plotCode = norm.plot_code ? String(norm.plot_code).trim() : null;
+    for (const row of rawRows) {
+      const norm = normalizeHeaders(row);
+      const quotaCode = norm.quota_code ? String(norm.quota_code).trim() : null;
+      const plotCode = norm.plot_code ? String(norm.plot_code).trim() : null;
 
-    if (!quotaCode || !plotCode) continue;
+      if (!quotaCode || !plotCode) continue;
 
-    if (!farmersMap.has(quotaCode)) {
-      const normalizedCid = normalizeCitizenId(norm.citizen_id);
-      farmersMap.set(quotaCode, {
+      if (!farmersMap.has(quotaCode)) {
+        const normalizedCid = normalizeCitizenId(norm.citizen_id);
+        farmersMap.set(quotaCode, {
+          quotaCode,
+          citizenId: isValidCitizenIdFormat(normalizedCid) ? normalizedCid : null,
+          fullName: norm.full_name ? String(norm.full_name).trim() : 'เกษตรกรชาวไร่',
+          zoneCode: norm.zone_code ? String(norm.zone_code).trim() : null,
+          sectionCode: norm.section_code ? String(norm.section_code).trim() : null,
+          routeNo: parseInt(norm.route_no, 10) || null
+        });
+      }
+
+      plotsList.push({
+        plotCode,
         quotaCode,
-        citizenId: isValidCitizenIdFormat(normalizedCid) ? normalizedCid : null,
-        fullName: norm.full_name ? String(norm.full_name).trim() : 'เกษตรกรชาวไร่',
-        zoneCode: norm.zone_code ? String(norm.zone_code).trim() : null,
-        sectionCode: norm.section_code ? String(norm.section_code).trim() : null,
-        routeNo: parseInt(norm.route_no, 10) || null
+        ownership: norm.ownership ? String(norm.ownership).trim() : 'ตนเอง',
+        subdistrict: norm.subdistrict ? String(norm.subdistrict).trim() : 'คูเมือง',
+        district: norm.district ? String(norm.district).trim() : 'คูเมือง',
+        province: norm.province ? String(norm.province).trim() : 'บุรีรัมย์',
+        latitude: parseFloat(norm.latitude) || null,
+        longitude: parseFloat(norm.longitude) || null,
+        distanceKm: parseFloat(norm.distance_km) || null,
+        areaRai: parseFloat(norm.area_rai) || 0,
+        plotStatus: norm.plot_status ? String(norm.plot_status).trim() : 'แปลงปกติ',
+        varietyName: norm.variety_name ? String(norm.variety_name).trim() : 'CSB08-108',
+        plantingDate: parseExcelDate(norm.planting_date),
+        seasonYear: norm.season_year ? String(norm.season_year).trim() : defaultSeasonYear,
+        targetYield: parseFloat(norm.target_yield) || 15.0,
+        targetTons: parseFloat(norm.target_tons) || ((parseFloat(norm.area_rai) || 0) * 15.0),
+        cutGroup: norm.cut_group ? String(norm.cut_group).trim() : null,
+        ph_value: norm.ph_value,
+        organic_matter: norm.organic_matter,
+        nitrogen: norm.nitrogen,
+        phosphorus: norm.phosphorus,
+        potassium: norm.potassium
       });
     }
 
-    plotsList.push({
-      plotCode,
-      quotaCode,
-      ownership: norm.ownership ? String(norm.ownership).trim() : 'ตนเอง',
-      subdistrict: norm.subdistrict ? String(norm.subdistrict).trim() : 'คูเมือง',
-      district: norm.district ? String(norm.district).trim() : 'คูเมือง',
-      province: norm.province ? String(norm.province).trim() : 'บุรีรัมย์',
-      latitude: parseFloat(norm.latitude) || null,
-      longitude: parseFloat(norm.longitude) || null,
-      distanceKm: parseFloat(norm.distance_km) || null,
-      areaRai: parseFloat(norm.area_rai) || 0,
-      plotStatus: norm.plot_status ? String(norm.plot_status).trim() : 'แปลงปกติ',
-      varietyName: norm.variety_name ? String(norm.variety_name).trim() : 'CSB08-108',
-      plantingDate: parseExcelDate(norm.planting_date),
-      seasonYear: norm.season_year ? String(norm.season_year).trim() : defaultSeasonYear,
-      targetYield: parseFloat(norm.target_yield) || 15.0,
-      targetTons: parseFloat(norm.target_tons) || ((parseFloat(norm.area_rai) || 0) * 15.0),
-      cutGroup: norm.cut_group ? String(norm.cut_group).trim() : null,
-      ph_value: norm.ph_value,
-      organic_matter: norm.organic_matter,
-      nitrogen: norm.nitrogen,
-      phosphorus: norm.phosphorus,
-      potassium: norm.potassium
-    });
-  }
-
-  // 1. Process FARMERS (+ optional CitizenID & auto-sync FARMER login account)
-  for (const farmer of farmersMap.values()) {
-    const checkF = await pool.request()
-      .input('quota', farmer.quotaCode)
-      .query('SELECT FarmerID FROM FARMERS WHERE QuotaCode = @quota');
-
-    let activeFarmerId = null;
-
-    // Only apply CitizenID if not already claimed by a different farmer
-    let safeCitizenId = farmer.citizenId;
-    if (safeCitizenId) {
-      const existingCid = await pool.request()
-        .input('cid', safeCitizenId)
+    // 1. Process FARMERS (+ optional CitizenID & auto-sync FARMER login account)
+    for (const farmer of farmersMap.values()) {
+      const checkF = await db.request()
         .input('quota', farmer.quotaCode)
-        .query('SELECT TOP 1 FarmerID FROM FARMERS WHERE CitizenID = @cid AND QuotaCode <> @quota');
-      if (existingCid.recordset.length > 0) {
-        safeCitizenId = null;
-      }
-    }
+        .query('SELECT FarmerID FROM FARMERS WHERE QuotaCode = @quota');
 
-    if (checkF.recordset.length > 0) {
-      activeFarmerId = Number(checkF.recordset[0].FarmerID);
-      if (mode === 'upsert') {
-        await pool.request()
+      let activeFarmerId = null;
+
+      // Only apply CitizenID if not already claimed by a different farmer
+      let safeCitizenId = farmer.citizenId;
+      if (safeCitizenId) {
+        const existingCid = await db.request()
+          .input('cid', safeCitizenId)
+          .input('quota', farmer.quotaCode)
+          .query('SELECT TOP 1 FarmerID FROM FARMERS WHERE CitizenID = @cid AND QuotaCode <> @quota');
+        if (existingCid.recordset.length > 0) {
+          safeCitizenId = null;
+        }
+      }
+
+      if (checkF.recordset.length > 0) {
+        activeFarmerId = Number(checkF.recordset[0].FarmerID);
+        if (mode === 'upsert') {
+          await db.request()
+            .input('quota', farmer.quotaCode)
+            .input('citizenId', safeCitizenId)
+            .input('name', farmer.fullName)
+            .input('zone', farmer.zoneCode)
+            .input('section', farmer.sectionCode)
+            .input('route', farmer.routeNo)
+            .query(`
+              UPDATE FARMERS
+              SET FullName = COALESCE(@name, FullName),
+                  CitizenID = COALESCE(@citizenId, CitizenID),
+                  ZoneCode = COALESCE(@zone, ZoneCode),
+                  SectionCode = COALESCE(@section, SectionCode),
+                  RouteNo = COALESCE(@route, RouteNo),
+                  UpdatedAt = SYSUTCDATETIME()
+              WHERE QuotaCode = @quota
+            `);
+          updatedFarmers++;
+        }
+      } else {
+        const insRes = await db.request()
           .input('quota', farmer.quotaCode)
           .input('citizenId', safeCitizenId)
           .input('name', farmer.fullName)
@@ -407,83 +438,92 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
           .input('section', farmer.sectionCode)
           .input('route', farmer.routeNo)
           .query(`
-            UPDATE FARMERS
-            SET FullName = COALESCE(@name, FullName),
-                CitizenID = COALESCE(@citizenId, CitizenID),
-                ZoneCode = COALESCE(@zone, ZoneCode),
-                SectionCode = COALESCE(@section, SectionCode),
-                RouteNo = COALESCE(@route, RouteNo),
-                UpdatedAt = SYSUTCDATETIME()
-            WHERE QuotaCode = @quota
+            INSERT INTO FARMERS (QuotaCode, CitizenID, FullName, ZoneCode, SectionCode, RouteNo, CreatedAt)
+            OUTPUT INSERTED.FarmerID
+            VALUES (@quota, @citizenId, @name, @zone, @section, @route, SYSUTCDATETIME())
           `);
-        updatedFarmers++;
+        activeFarmerId = Number(insRes.recordset[0]?.FarmerID);
+        insertedFarmers++;
       }
-    } else {
-      const insRes = await pool.request()
-        .input('quota', farmer.quotaCode)
-        .input('citizenId', safeCitizenId)
-        .input('name', farmer.fullName)
-        .input('zone', farmer.zoneCode)
-        .input('section', farmer.sectionCode)
-        .input('route', farmer.routeNo)
-        .query(`
-          INSERT INTO FARMERS (QuotaCode, CitizenID, FullName, ZoneCode, SectionCode, RouteNo, CreatedAt)
-          OUTPUT INSERTED.FarmerID
-          VALUES (@quota, @citizenId, @name, @zone, @section, @route, SYSUTCDATETIME())
-        `);
-      activeFarmerId = Number(insRes.recordset[0]?.FarmerID);
-      insertedFarmers++;
-    }
 
-    if (activeFarmerId && safeCitizenId) {
-      try {
-        await syncFarmerUserAccount(pool, {
-          farmerId: activeFarmerId,
-          citizenId: safeCitizenId,
-          fullName: farmer.fullName,
-        });
-        syncedFarmerAccounts++;
-      } catch (e) {
-        console.warn(`Skipped farmer account sync for ${farmer.quotaCode}:`, e.message);
+      if (activeFarmerId && safeCitizenId) {
+        try {
+          await syncFarmerUserAccount(db, {
+            farmerId: activeFarmerId,
+            citizenId: safeCitizenId,
+            fullName: farmer.fullName,
+          });
+          syncedFarmerAccounts++;
+        } catch (e) {
+          console.warn(`Skipped farmer account sync for ${farmer.quotaCode}:`, e.message);
+        }
       }
     }
-  }
 
-  // Reload Farmer IDs mapping
-  const fMapResult = await pool.request().query('SELECT FarmerID, QuotaCode FROM FARMERS');
-  const farmerIdMap = new Map();
-  fMapResult.recordset.forEach(f => farmerIdMap.set(f.QuotaCode, f.FarmerID));
+    // Reload Farmer IDs mapping
+    const fMapResult = await db.request().query('SELECT FarmerID, QuotaCode FROM FARMERS');
+    const farmerIdMap = new Map();
+    fMapResult.recordset.forEach(f => farmerIdMap.set(f.QuotaCode, f.FarmerID));
 
-  // 2. Process PLOTS & CULTIVATIONS
-  for (const plot of plotsList) {
-    const farmerId = farmerIdMap.get(plot.quotaCode);
-    if (!farmerId) continue;
+    // 2. Process PLOTS & CULTIVATIONS
+    for (const plot of plotsList) {
+      const farmerId = farmerIdMap.get(plot.quotaCode);
+      if (!farmerId) continue;
 
-    // Check Variety
-    let varietyId = varietyCache.get(plot.varietyName.toLowerCase());
-    if (!varietyId) {
-      const vIns = await pool.request()
-        .input('vname', plot.varietyName)
-        .query(`
-          INSERT INTO SUGARCANE_VARIETIES (VarietyName)
-          OUTPUT INSERTED.VarietyID AS NewID
-          VALUES (@vname);
-        `);
-      varietyId = vIns.recordset[0]?.NewID;
-      if (varietyId) varietyCache.set(plot.varietyName.toLowerCase(), varietyId);
-    }
+      // Check Variety
+      let varietyId = varietyCache.get(plot.varietyName.toLowerCase());
+      if (!varietyId) {
+        const vIns = await db.request()
+          .input('vname', plot.varietyName)
+          .query(`
+            INSERT INTO SUGARCANE_VARIETIES (VarietyName)
+            OUTPUT INSERTED.VarietyID AS NewID
+            VALUES (@vname);
+          `);
+        varietyId = vIns.recordset[0]?.NewID;
+        if (varietyId) varietyCache.set(plot.varietyName.toLowerCase(), varietyId);
+      }
 
-    const checkP = await pool.request()
-      .input('plotCode', plot.plotCode)
-      .query('SELECT PlotID FROM FARM_PLOTS WHERE PlotCode = @plotCode');
+      const checkP = await db.request()
+        .input('plotCode', plot.plotCode)
+        .query('SELECT PlotID FROM FARM_PLOTS WHERE PlotCode = @plotCode');
 
-    let currentPlotId = null;
+      let currentPlotId = null;
 
-    if (checkP.recordset.length > 0) {
-      currentPlotId = checkP.recordset[0].PlotID;
-      if (mode === 'upsert') {
-        await pool.request()
-          .input('plotId', currentPlotId)
+      if (checkP.recordset.length > 0) {
+        currentPlotId = checkP.recordset[0].PlotID;
+        if (mode === 'upsert') {
+          await db.request()
+            .input('plotId', currentPlotId)
+            .input('area', plot.areaRai)
+            .input('subdistrict', plot.subdistrict)
+            .input('district', plot.district)
+            .input('province', plot.province)
+            .input('lat', plot.latitude)
+            .input('long', plot.longitude)
+            .input('dist', plot.distanceKm)
+            .input('status', plot.plotStatus)
+            .input('ownership', plot.ownership)
+            .query(`
+              UPDATE FARM_PLOTS
+              SET AreaRai = @area,
+                  Subdistrict = COALESCE(@subdistrict, Subdistrict),
+                  District = COALESCE(@district, District),
+                  Province = COALESCE(@province, Province),
+                  Latitude = COALESCE(@lat, Latitude),
+                  Longitude = COALESCE(@long, Longitude),
+                  DistanceFromFactoryKm = COALESCE(@dist, DistanceFromFactoryKm),
+                  PlotStatus = COALESCE(@status, PlotStatus),
+                  Ownership = COALESCE(@ownership, Ownership),
+                  UpdatedAt = SYSUTCDATETIME()
+              WHERE PlotID = @plotId
+            `);
+          updatedPlots++;
+        }
+      } else {
+        const insP = await db.request()
+          .input('plotCode', plot.plotCode)
+          .input('farmerId', farmerId)
           .input('area', plot.areaRai)
           .input('subdistrict', plot.subdistrict)
           .input('district', plot.district)
@@ -494,53 +534,45 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
           .input('status', plot.plotStatus)
           .input('ownership', plot.ownership)
           .query(`
-            UPDATE FARM_PLOTS
-            SET AreaRai = @area,
-                Subdistrict = COALESCE(@subdistrict, Subdistrict),
-                District = COALESCE(@district, District),
-                Province = COALESCE(@province, Province),
-                Latitude = COALESCE(@lat, Latitude),
-                Longitude = COALESCE(@long, Longitude),
-                DistanceFromFactoryKm = COALESCE(@dist, DistanceFromFactoryKm),
-                PlotStatus = COALESCE(@status, PlotStatus),
-                Ownership = COALESCE(@ownership, Ownership),
-                UpdatedAt = SYSUTCDATETIME()
-            WHERE PlotID = @plotId
+            INSERT INTO FARM_PLOTS (PlotCode, FarmerID, AreaRai, Subdistrict, District, Province, Latitude, Longitude, DistanceFromFactoryKm, PlotStatus, Ownership, CreatedAt)
+            VALUES (@plotCode, @farmerId, @area, @subdistrict, @district, @province, @lat, @long, @dist, @status, @ownership, SYSUTCDATETIME());
+            SELECT SCOPE_IDENTITY() AS NewPlotID;
           `);
-        updatedPlots++;
+        currentPlotId = insP.recordset[0]?.NewPlotID;
+        insertedPlots++;
       }
-    } else {
-      const insP = await pool.request()
-        .input('plotCode', plot.plotCode)
-        .input('farmerId', farmerId)
-        .input('area', plot.areaRai)
-        .input('subdistrict', plot.subdistrict)
-        .input('district', plot.district)
-        .input('province', plot.province)
-        .input('lat', plot.latitude)
-        .input('long', plot.longitude)
-        .input('dist', plot.distanceKm)
-        .input('status', plot.plotStatus)
-        .input('ownership', plot.ownership)
-        .query(`
-          INSERT INTO FARM_PLOTS (PlotCode, FarmerID, AreaRai, Subdistrict, District, Province, Latitude, Longitude, DistanceFromFactoryKm, PlotStatus, Ownership, CreatedAt)
-          VALUES (@plotCode, @farmerId, @area, @subdistrict, @district, @province, @lat, @long, @dist, @status, @ownership, SYSUTCDATETIME());
-          SELECT SCOPE_IDENTITY() AS NewPlotID;
-        `);
-      currentPlotId = insP.recordset[0]?.NewPlotID;
-      insertedPlots++;
-    }
 
-    // Process CULTIVATION for this plot & season
-    if (currentPlotId) {
-      const checkC = await pool.request()
-        .input('plotId', currentPlotId)
-        .input('season', plot.seasonYear)
-        .query('SELECT CultivationID FROM CULTIVATIONS WHERE PlotID = @plotId AND SeasonYear = @season');
+      // Process CULTIVATION for this plot & season
+      if (currentPlotId) {
+        const checkC = await db.request()
+          .input('plotId', currentPlotId)
+          .input('season', plot.seasonYear)
+          .query('SELECT CultivationID FROM CULTIVATIONS WHERE PlotID = @plotId AND SeasonYear = @season');
 
-      if (checkC.recordset.length > 0) {
-        if (mode === 'upsert') {
-          await pool.request()
+        if (checkC.recordset.length > 0) {
+          if (mode === 'upsert') {
+            await db.request()
+              .input('plotId', currentPlotId)
+              .input('season', plot.seasonYear)
+              .input('varietyId', varietyId)
+              .input('plantingDate', plot.plantingDate)
+              .input('yield', plot.targetYield)
+              .input('tons', plot.targetTons)
+              .input('cutGroup', plot.cutGroup)
+              .query(`
+                UPDATE CULTIVATIONS
+                SET VarietyID = COALESCE(@varietyId, VarietyID),
+                    PlantingDate = COALESCE(@plantingDate, PlantingDate),
+                    TargetYieldPerRai = @yield,
+                    TargetTons = @tons,
+                    CutGroup = COALESCE(@cutGroup, CutGroup),
+                    UpdatedAt = SYSUTCDATETIME()
+                WHERE PlotID = @plotId AND SeasonYear = @season
+              `);
+            upsertedCultivations++;
+          }
+        } else {
+          await db.request()
             .input('plotId', currentPlotId)
             .input('season', plot.seasonYear)
             .input('varietyId', varietyId)
@@ -549,73 +581,58 @@ router.post('/import/execute', authRequired, requireRole('ADMIN', 'MANAGER', 'ST
             .input('tons', plot.targetTons)
             .input('cutGroup', plot.cutGroup)
             .query(`
-              UPDATE CULTIVATIONS
-              SET VarietyID = COALESCE(@varietyId, VarietyID),
-                  PlantingDate = COALESCE(@plantingDate, PlantingDate),
-                  TargetYieldPerRai = @yield,
-                  TargetTons = @tons,
-                  CutGroup = COALESCE(@cutGroup, CutGroup),
-                  UpdatedAt = SYSUTCDATETIME()
-              WHERE PlotID = @plotId AND SeasonYear = @season
+              INSERT INTO CULTIVATIONS (PlotID, SeasonYear, VarietyID, PlantingDate, TargetYieldPerRai, TargetTons, CutGroup, IsGradeA, CreatedAt)
+              VALUES (@plotId, @season, @varietyId, @plantingDate, @yield, @tons, @cutGroup, 0, SYSUTCDATETIME())
             `);
           upsertedCultivations++;
         }
-      } else {
-        await pool.request()
-          .input('plotId', currentPlotId)
-          .input('season', plot.seasonYear)
-          .input('varietyId', varietyId)
-          .input('plantingDate', plot.plantingDate)
-          .input('yield', plot.targetYield)
-          .input('tons', plot.targetTons)
-          .input('cutGroup', plot.cutGroup)
-          .query(`
-            INSERT INTO CULTIVATIONS (PlotID, SeasonYear, VarietyID, PlantingDate, TargetYieldPerRai, TargetTons, CutGroup, IsGradeA, CreatedAt)
-            VALUES (@plotId, @season, @varietyId, @plantingDate, @yield, @tons, @cutGroup, 0, SYSUTCDATETIME())
-          `);
-        upsertedCultivations++;
-      }
 
-      // If soil chemistry values are provided in the Excel row, record to SOIL_TESTS
-      if (currentPlotId && (plot.ph_value !== undefined || plot.organic_matter !== undefined || plot.nitrogen !== undefined || plot.phosphorus !== undefined || plot.potassium !== undefined)) {
-        const ph = parseFloat(plot.ph_value);
-        const om = parseFloat(plot.organic_matter);
-        const n = parseFloat(plot.nitrogen);
-        const p = parseFloat(plot.phosphorus);
-        const k = parseFloat(plot.potassium);
-        if (!isNaN(ph) || !isNaN(om) || !isNaN(n) || !isNaN(p) || !isNaN(k)) {
-          await pool.request()
-            .input('plotId', currentPlotId)
-            .input('ph', isNaN(ph) ? null : ph)
-            .input('om', isNaN(om) ? null : om)
-            .input('n', isNaN(n) ? null : n)
-            .input('p', isNaN(p) ? null : p)
-            .input('k', isNaN(k) ? null : k)
-            .query(`
-              INSERT INTO SOIL_TESTS (PlotID, PH, OM, NitrogenN, PhosphorusP, PotassiumK, Source)
-              VALUES (@plotId, @ph, @om, @n, @p, @k, N'Excel Batch Import')
-            `);
+        // If soil chemistry values are provided in the Excel row, record to SOIL_TESTS
+        if (currentPlotId && (plot.ph_value !== undefined || plot.organic_matter !== undefined || plot.nitrogen !== undefined || plot.phosphorus !== undefined || plot.potassium !== undefined)) {
+          const ph = parseFloat(plot.ph_value);
+          const om = parseFloat(plot.organic_matter);
+          const n = parseFloat(plot.nitrogen);
+          const p = parseFloat(plot.phosphorus);
+          const k = parseFloat(plot.potassium);
+          if (!isNaN(ph) || !isNaN(om) || !isNaN(n) || !isNaN(p) || !isNaN(k)) {
+            await db.request()
+              .input('plotId', currentPlotId)
+              .input('ph', isNaN(ph) ? null : ph)
+              .input('om', isNaN(om) ? null : om)
+              .input('n', isNaN(n) ? null : n)
+              .input('p', isNaN(p) ? null : p)
+              .input('k', isNaN(k) ? null : k)
+              .query(`
+                INSERT INTO SOIL_TESTS (PlotID, PH, OM, NitrogenN, PhosphorusP, PotassiumK, Source)
+                VALUES (@plotId, @ph, @om, @n, @p, @k, N'Excel Batch Import')
+              `);
+          }
         }
       }
     }
-  }
 
-  // 3. Log into IMPORT_LOGS
-  await pool.request()
-    .input('batchId', batchId)
-    .input('filename', filename || 'imported_batch.xlsx')
-    .input('filesize', buffer.length)
-    .input('totalRows', rawRows.length)
-    .input('insF', insertedFarmers)
-    .input('updF', updatedFarmers)
-    .input('insP', insertedPlots)
-    .input('updP', updatedPlots)
-    .input('updC', upsertedCultivations)
-    .input('user', currentUser)
-    .query(`
-      INSERT INTO dbo.IMPORT_LOGS (BatchID, FileName, FileSize, TotalRows, InsertedFarmers, UpdatedFarmers, InsertedPlots, UpdatedPlots, UpsertedCultivations, ImportedBy, Status, CreatedAt)
-      VALUES (@batchId, @filename, @filesize, @totalRows, @insF, @updF, @insP, @updP, @updC, @user, 'Success', SYSUTCDATETIME())
-    `);
+    // 3. Log into IMPORT_LOGS
+    await db.request()
+      .input('batchId', batchId)
+      .input('filename', filename || 'imported_batch.xlsx')
+      .input('filesize', buffer.length)
+      .input('totalRows', rawRows.length)
+      .input('insF', insertedFarmers)
+      .input('updF', updatedFarmers)
+      .input('insP', insertedPlots)
+      .input('updP', updatedPlots)
+      .input('updC', upsertedCultivations)
+      .input('user', currentUser)
+      .query(`
+        INSERT INTO dbo.IMPORT_LOGS (BatchID, FileName, FileSize, TotalRows, InsertedFarmers, UpdatedFarmers, InsertedPlots, UpdatedPlots, UpsertedCultivations, ImportedBy, Status, CreatedAt)
+        VALUES (@batchId, @filename, @filesize, @totalRows, @insF, @updF, @insP, @updP, @updC, @user, 'Success', SYSUTCDATETIME())
+      `);
+
+    await tx.commit();
+  } catch (err) {
+    try { await tx.rollback(); } catch { /* transaction ถูกยกเลิกไปแล้ว */ }
+    throw err;
+  }
 
   res.json({
     success: true,

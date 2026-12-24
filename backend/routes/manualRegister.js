@@ -11,6 +11,12 @@ const { normalizeCitizenId, ensureCitizenIdSchema, syncFarmerUserAccount } = req
 const router = express.Router();
 const staffOnly = [authRequired, requireRole('ADMIN', 'MANAGER', 'STAFF')];
 const str = (v) => (v === undefined || v === null ? '' : String(v).trim());
+// วันที่ต้องเป็น ปปปป-ดด-วว และมีอยู่จริงในปฏิทิน (เช่น 2026-02-30 ไม่ผ่าน)
+const isIsoDate = (v) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+};
 
 // ---------- คอลัมน์เบอร์โทรใน FARMERS (ไม่มีจะสร้าง PhoneNumber ให้) ----------
 const PHONE_COLUMN_CANDIDATES = ['PhoneNumber', 'Phone', 'PhoneNo', 'Tel', 'Telephone', 'MobilePhone', 'Mobile'];
@@ -100,6 +106,10 @@ router.post('/import/manual-register', ...staffOnly, asyncHandler(async (req, re
     seen.add(key);
     const areaRai = parseFloat(p.areaRai);
     if (!(areaRai > 0)) return res.status(400).json({ error: `${label}: พื้นที่ต้องมากกว่า 0 ไร่` });
+    const plantingDate = str(p.plantingDate);
+    if (plantingDate && !isIsoDate(plantingDate)) {
+      return res.status(400).json({ error: `${label}: วันที่ปลูกไม่ถูกต้อง (ต้องเป็นรูปแบบ ปปปป-ดด-วว เช่น 2026-11-15)` });
+    }
     const typeId = parseInt(p.sugarcaneTypeId, 10);
     const targetYield = parseFloat(p.targetYield) || 15.0;
     plots.push({
@@ -108,7 +118,7 @@ router.post('/import/manual-register', ...staffOnly, asyncHandler(async (req, re
       sugarcaneTypeId: Number.isFinite(typeId) ? typeId : null,
       varietyName: str(p.varietyName) || 'CSB08-108',
       seasonYear: str(p.seasonYear) || '2568/2569',
-      plantingDate: /^\d{4}-\d{2}-\d{2}$/.test(str(p.plantingDate)) ? str(p.plantingDate) : null,
+      plantingDate: plantingDate || null,
       subdistrict: str(p.subdistrict) || null,
       district: str(p.district) || null,
       province: str(p.province) || 'บุรีรัมย์',
